@@ -73,7 +73,12 @@ public:
 
 	void Toast(const FString& Text);
 	void UseAbility(AFarmPlayer* Player);
-	void Sound(EFarmSound S);
+	void Sound(EFarmSound S, float Volume = 1.f, float Rate = 1.f);
+	/** The farmer may have seen that. */
+	void Witness(const FVector& At);
+	AFarmChaos* GetChaos() const { return Chaos; }
+	class AFarmEffects* GetEffects() const { return Effects; }
+	bool bFullList = false; // Tab
 	/** A short interface sound, such as soft_pop or wood_click. */
 	void Click(const TCHAR* Name);
 	UFarmMusic* GetMusic() const { return Music; }
@@ -81,10 +86,15 @@ public:
 	int32 BandSize() const;
 	/** All four on top of each other. */
 	bool IsTowerComplete() const;
-	bool LocksInput() const { return Story && Story->LocksInput(); }
+	bool LocksInput() const;
+	AFarmStory* GetStory() const { return Story; }
+	class AFarmFinale* GetFinale() const { return Finale; }
+	/** A self test is running, but not this one. */
+	bool IsTesting(const TCHAR* Except) const { return !SelfTest.IsEmpty() && SelfTest != Except; }
 	void OpenBarn() { Farm->OpenBarn(); }
 	int32 CountProps() const { return Farm->PropCount; }
 	int32 CountMissing() const { return Farm->MissingMeshes; }
+	bool IsChased() const { return Story && Story->GetNeighbor(EQuest::Farmer)->IsChasing(); }
 	bool IsBarnOpen() const { return Farm->bBarnOpen; }
 	AFarmTreasure* FindItem(EItem Item) const;
 	void AskToQuit();
@@ -107,10 +117,15 @@ private:
 	void TickWalkTest();
 	void TickRamTest();
 	void TickHopTest();
+	void TickFarmerTest();
+	void TickFinaleTest();
+	FString PrankText() const;
 
 	UPROPERTY() TObjectPtr<AFarmWorld> Farm;
 	UPROPERTY() TObjectPtr<AFarmStory> Story;
 	UPROPERTY() TObjectPtr<AFarmChaos> Chaos;
+	UPROPERTY() TObjectPtr<AFarmEffects> Effects;
+	UPROPERTY() TObjectPtr<AFarmFinale> Finale;
 	UPROPERTY() TObjectPtr<UFarmMusic> Music;
 	UPROPERTY() TArray<TObjectPtr<AFarmTreasure>> Treasures;
 	UPROPERTY() TArray<TObjectPtr<AFarmBuddy>> Buddies;
@@ -122,7 +137,7 @@ private:
 	int32 Total = 0, Found = 0;
 
 	// Self test (-FarmSelfTest)
-	FString SelfTest; // "band", "jump", "hop", "ram", "story" or "walk"
+	FString SelfTest; // "band", "jump", "hop", "ram", "farmer", "finale", "story" or "walk"
 	int32 Step = 0, Failures = 0;
 	float StepTime = 0.f, Top = 0.f, Pace = 0.f;
 	FVector Mark = FVector::ZeroVector;

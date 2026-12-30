@@ -1,11 +1,14 @@
 ﻿#include "FarmGame.h"
 #include "FarmPreview.h"
+#include "FarmEffects.h"
+#include "FarmFinale.h"
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
 #include "Framework/Application/SlateApplication.h"
+#include "InputKeyEventArgs.h"
 #include "EngineUtils.h"
 #include "UObject/UObjectIterator.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -202,10 +205,13 @@ void AFarmGameMode::StartPlay()
 	AddTreasure(EHide::Buried, { 1900, 1650, 0 }, TEXT("헛간 열쇠"), Gold)->MakeItem(EItem::Key);
 	AddTreasure(EHide::High, { -5000, 3800, 0 }, TEXT("풍차지기의 밀짚모자"), Gold)->MakeItem(EItem::Hat);
 	AddTreasure(EHide::Crate, { -1200, 700, 0 }, TEXT("젖소의 방울"), Gold)->MakeItem(EItem::Bell);
+	Effects = GetWorld()->SpawnActor<AFarmEffects>();
 	Chaos = GetWorld()->SpawnActor<AFarmChaos>();
 	Chaos->Setup(this);
 	Story = GetWorld()->SpawnActor<AFarmStory>();
 	Story->Setup(this);
+	Finale = GetWorld()->SpawnActor<AFarmFinale>();
+	Finale->Setup(this);
 	struct FMeet { EAnimal Kind; FVector At; float Yaw; };
 	for (const FMeet& M : { FMeet{ EAnimal::Dog, { 3700, -2700, 0 }, 160 }, FMeet{ EAnimal::Cat, { -6400, -300, 0 }, 200 }, FMeet{ EAnimal::Rooster, { 700, 1400, 0 }, 210 } })
 	{
@@ -235,10 +241,27 @@ void AFarmGameMode::EndPlay(const EEndPlayReason::Type Reason)
 	Super::EndPlay(Reason);
 }
 
-void AFarmGameMode::Sound(EFarmSound S)
+void AFarmGameMode::Witness(const FVector& At) { if (Story) Story->GetNeighbor(EQuest::Farmer)->Witness(At); }
+
+FString AFarmGameMode::PrankText() const
+{
+	FString Out = Finale ? Finale->GoalText() : FString();
+	if (!Out.IsEmpty()) Out += TEXT("\n");
+	Out += FString::Printf(TEXT("장난 목록 %d / %d"), Chaos->CountDone(), Chaos->Pranks.Num());
+	int32 Shown = 0;
+	for (const FPrank& P : Chaos->Pranks)
+	{
+		if (!bFullList && (P.IsDone() || Shown == 3)) continue;
+		++Shown;
+		Out += P.IsDone() ? FString::Printf(TEXT("\n[성공] %s"), P.Text) : P.Need > 1 ? FString::Printf(TEXT("\n-  %s  %d/%d"), P.Text, P.Have, P.Need) : FString::Printf(TEXT("\n-  %s"), P.Text);
+	}
+	return Out;
+}
+
+void AFarmGameMode::Sound(EFarmSound S, float Volume, float Rate)
 {
 	if (S == EFarmSound::Talk) Click(TEXT("soft_pop"));
-	else Music->Play(S);
+	else Music->Play(S, Volume, Rate);
 }
 
 void AFarmGameMode::Click(const TCHAR* Name)
@@ -246,6 +269,8 @@ void AFarmGameMode::Click(const TCHAR* Name)
 	const FString Asset = FString::Printf(TEXT("cozyui_%s_01"), Name);
 	UGameplayStatics::PlaySound2D(this, LoadObject<USoundBase>(nullptr, *FString::Printf(TEXT("/Game/FabImports/UISounds/%s.%s"), *Asset, *Asset), nullptr, LOAD_NoWarn | LOAD_Quiet), .8f);
 }
+
+bool AFarmGameMode::LocksInput() const { return (Story && Story->LocksInput()) || (Finale && Finale->LocksInput()); }
 
 void AFarmGameMode::Toast(const FString& Text) { ToastText = Text; ToastLeft = 3.5f; }
 
@@ -435,6 +460,7 @@ void AFarmGameMode::UseAbility(AFarmPlayer* P)
 {
 	const FVector L = P->GetActorLocation();
 	if (Story->LocksInput()) { Story->Interact(P); return; }
+	if (Finale->LocksInput()) return;
 	if (AFarmBuddy* B = BuddyToMeet(P))
 	{
 		B->Join();
@@ -442,7 +468,7 @@ void AFarmGameMode::UseAbility(AFarmPlayer* P)
 		Story->Recruited(B->Kind);
 		return;
 	}
-	if (Story->Interact(P)) return;
+	if (Finale->Interact(P) || Story->Interact(P)) return;
 	if (AFarmTreasure* T = AbilityTarget(P))
 	{
 		if (T->Hide == EHide::Tree && P->GetKind() == EAnimal::Cat) P->LaunchCharacter(FVector(0, 0, 700), true, true);
@@ -482,7 +508,9 @@ FString AFarmGameMode::Hint() const
 	const AFarmPlayer* P = Cast<AFarmPlayer>(UGameplayStatics::GetPlayerPawn(this, 0));
 	if (!P) return FString();
 	if (Story->LocksInput()) return Story->Hint(P);
+	if (Finale->LocksInput()) return FString();
 	if (const AFarmBuddy* B = BuddyToMeet(P)) return FString::Printf(TEXT("E: %s에게 말 걸기"), *GetAnimalSpec(B->Kind).Label);
+	if (const FString S = Finale->Hint(P); !S.IsEmpty()) return S;
 	if (const FString S = Story->Hint(P); !S.IsEmpty()) return S;
 	if (const AFarmTreasure* T = AbilityTarget(P)) return T->Hide == EHide::Crate ? TEXT("E: 뒷발차기") : T->Hide == EHide::Buried ? TEXT("E: 파헤치기") : TEXT("E: 나무 타기");
 	const FVector L = P->GetActorLocation();
@@ -516,6 +544,12 @@ void AFarmGameMode::BuildHud()
 	SAssignNew(Hud, SOverlay).Visibility(EVisibility::HitTestInvisible)
 	+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(24)
 	[ Panel(Dynamic([](const AFarmGameMode& M) { return FString::Printf(TEXT("음악대 %d / 4   이웃 %d / 5   보물 %d / %d"), M.BandSize(), M.Story->Helped(), M.Found, M.Total); }), 20, Yellow) ]
+	+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(24, 84, 24, 24)
+	[
+		SNew(SBorder).Padding(FMargin(18, 10)).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(.02f, .05f, .02f, .5f))
+		.Visibility(ShowIf([](const AFarmGameMode& M) { return M.Chaos && !M.LocksInput(); }))
+		[ SNew(STextBlock).Text(Dynamic([](const AFarmGameMode& M) { return M.PrankText(); })).Font(FCoreStyle::GetDefaultFontStyle("Bold", 14)).ColorAndOpacity(Cream).LineHeightPercentage(1.25f) ]
+	]
 	+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(24)
 	[ Panel(Dynamic([](const AFarmGameMode& M) { return M.Chaos->Combo > 1 ? FString::Printf(TEXT("소동 %d   %d연속!"), M.Chaos->Score, M.Chaos->Combo) : FString::Printf(TEXT("소동 %d"), M.Chaos->Score); }), 20, FLinearColor(1.f, .5f, .2f), ShowIf([](const AFarmGameMode& M) { return M.Chaos && M.Chaos->Score > 0; })) ]
 	+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Top).Padding(24)
@@ -528,7 +562,7 @@ void AFarmGameMode::BuildHud()
 			const AFarmPlayer* P = Cast<AFarmPlayer>(UGameplayStatics::GetPlayerPawn(&M, 0));
 			if (!P) return FString();
 			const FAnimalSpec& S = GetAnimalSpec(P->GetKind());
-			return FString::Printf(TEXT("%s   |   %s\nWASD 이동   Space 점프   W 두 번 / Shift / 마우스 오른쪽 달리기   E 상호작용   1~4 친구 바꾸기"), *S.Label, *S.Ability);
+			return FString::Printf(TEXT("%s   |   %s\nWASD 이동   마우스 왼쪽 / Space 점프   W 두 번 / Shift / 마우스 오른쪽 달리기   E 상호작용   1~4 친구 바꾸기   Tab 장난 목록"), *S.Label, *S.Ability);
 		}), 14, Cream, ShowIf([](const AFarmGameMode& M) { return !M.LocksInput(); })) ]
 	+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Bottom).Padding(24, 24, 24, 40)
 	[
@@ -545,6 +579,12 @@ void AFarmGameMode::BuildHud()
 				[ SNew(STextBlock).Text(FText::FromString(TEXT("E  계속"))).Font(FCoreStyle::GetDefaultFontStyle("Bold", 13)).ColorAndOpacity(Yellow) ]
 			]
 		]
+	];
+	StaticCastSharedPtr<SOverlay>(Hud)->AddSlot().HAlign(HAlign_Center).VAlign(VAlign_Center)
+	[
+		SNew(SBorder).Padding(FMargin(60, 36)).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(.02f, .03f, .06f, .8f))
+		.Visibility(ShowIf([](const AFarmGameMode& M) { return M.Finale && M.Finale->IsTitle(); }))
+		[ SNew(STextBlock).Text(Dynamic([](const AFarmGameMode& M) { return M.Finale->TitleText(); })).Font(FCoreStyle::GetDefaultFontStyle("Bold", 24)).ColorAndOpacity(Cream).Justification(ETextJustify::Center) ]
 	];
 	View->AddViewportWidgetContent(Hud.ToSharedRef());
 }
@@ -568,6 +608,8 @@ void AFarmGameMode::Tick(float DeltaTime)
 	else if (SelfTest == TEXT("walk")) TickWalkTest();
 	else if (SelfTest == TEXT("ram")) TickRamTest();
 	else if (SelfTest == TEXT("hop")) TickHopTest();
+	else if (SelfTest == TEXT("farmer")) TickFarmerTest();
+	else if (SelfTest == TEXT("finale")) TickFinaleTest();
 	else if (SelfTest == TEXT("jump")) { if (Step > 0) TickSelfTest(DeltaTime); else if (GetWorld()->GetTimeSeconds() > 3) Step = 13; }
 }
 
@@ -649,6 +691,233 @@ void AFarmGameMode::TickHopTest()
 	if (Way.Size() < 200 && ++Mark.X >= R.Num()) { Space(false); ++Step; Mark.X = 0; }
 }
 
+// The whole last chapter: smoke over the forest, the night, the robbers, the new home
+void AFarmGameMode::TickFinaleTest()
+{
+	using EPhase = AFarmFinale::EPhase;
+	AFarmPlayer* P = Cast<AFarmPlayer>(UGameplayStatics::GetPlayerPawn(this, 0));
+	if (!P || GetWorld()->GetTimeSeconds() < 3) return;
+	const float Dt = GetWorld()->GetDeltaSeconds();
+	StepTime += Dt;
+	auto Next = [&] { ++Step; StepTime = 0; Mark = FVector::ZeroVector; };
+	auto Shot = [](const TCHAR* Name) { FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / TEXT("SelfTest") / Name, true, false); };
+	auto At = [&](float T) { return StepTime >= T && StepTime - Dt < T; };
+	auto Look = [&](const FVector& To) { if (P->GetController()) P->GetController()->SetControlRotation(FRotator(-14, (To - P->GetActorLocation()).Rotation().Yaw, 0)); };
+	const FVector Fire = Finale->GetFire();
+	const bool bFirst = StepTime <= Dt * 1.5f;
+	switch (Step)
+	{
+	case 0:
+		if (bFirst)
+		{
+			for (AFarmBuddy* B : Buddies) B->Join();
+			P->Become(EAnimal::Donkey, OnGround(GetWorld(), FVector(0, -4500, 0)));
+			for (int32 i = 0; i < AFarmFinale::PranksNeeded - 1; ++i) Chaos->Did(static_cast<EPrank>(i), 50);
+		}
+		if (At(1)) { Check(Finale->GetPhase() == EPhase::Locked, TEXT("four pranks are not enough")); Chaos->Did(EPrank::Scare, 50); }
+		if (At(1.5f)) { Check(Finale->GetPhase() == EPhase::Ready && Story->IsTalking(), TEXT("fifth prank: smoke over the forest")); while (Story->IsTalking()) P->UseAbility(); }
+		Look(Fire);
+		if (At(5)) { Shot(TEXT("n1_smoke.png")); Check(Finale->GoalText().Contains(TEXT("앞쪽")), Finale->GoalText()); }
+		if (StepTime < 6) break;
+		Next();
+		break;
+	case 1:
+		if (bFirst) P->Become(EAnimal::Donkey, OnGround(GetWorld(), Fire + FVector(-420, 480, 0)));
+		Look(Fire);
+		if (At(3.5f)) { Shot(TEXT("n2_house.png")); Check(IsTowerComplete() && Hint().Contains(TEXT("밤")), Hint()); }
+		if (StepTime < 4) break;
+		P->UseAbility();
+		Check(Finale->GetPhase() == EPhase::Dusk && LocksInput(), TEXT("night begins"));
+		Next();
+		break;
+	case 2:
+		if (!Story->IsTalking() && StepTime < 12) break;
+		if (Mark.X == 0) Mark.X = StepTime;
+		if (StepTime < Mark.X + 6.5f) break;
+		if (Mark.Y == 0) { Mark.Y = 1; Shot(TEXT("n3_robbers.png")); break; }
+		if (StepTime < Mark.X + 7) break;
+		Check(Finale->GetNight() == 1 && Story->IsTalking(), TEXT("robbers sit around the fire at night"));
+		while (Story->IsTalking()) P->UseAbility();
+		Check(Finale->GetPhase() == EPhase::Sneak && !LocksInput(), TEXT("free to sneak up"));
+		Next();
+		break;
+	case 3:
+		Look(Fire);
+		if (At(2)) Shot(TEXT("n4_sneak.png"));
+		if (StepTime < 2.6f) break;
+		Check(Hint().Contains(TEXT("소리")), Hint());
+		P->UseAbility();
+		Check(Finale->GetPhase() == EPhase::Hunt, TEXT("shouting scares them: ") + ToastText);
+		P->bAlwaysRun = true;
+		Next();
+		break;
+	case 4: // Ram whoever is nearest
+	{
+		AFarmRobber* Best = nullptr;
+		int32 Beaten = 0;
+		for (AFarmRobber* R : Finale->GetRobbers())
+		{
+			Beaten += R->IsBeaten();
+			if (R->CanBeHit() && (!Best || P->GetDistanceTo(R) < P->GetDistanceTo(Best))) Best = R;
+		}
+		if (At(1)) Shot(TEXT("n5_panic.png"));
+		if (Best && StepTime > 1.2f) { P->AddMovementInput((Best->GetActorLocation() - P->GetActorLocation()).GetSafeNormal2D()); Look(Best->GetActorLocation()); }
+		if (Beaten > 0 && Mark.Y == 0) Mark.Y = StepTime;
+		if (Mark.Y > 0 && At(Mark.Y + .2f)) Shot(TEXT("n6_ram.png"));
+		if (Finale->GetPhase() == EPhase::Hunt && StepTime < 50) break;
+		Check(Beaten == 3, FString::Printf(TEXT("%d of 3 robbers chased off in %.0f s, %d crashes"), Beaten, StepTime, Chaos->Crashes));
+		Next();
+		break;
+	}
+	case 5:
+		if (Finale->GetPhase() == EPhase::Ending && Mark.X == 0) Mark.X = StepTime;
+		if (Mark.X > 0 && At(Mark.X + 4)) Shot(TEXT("n7_home.png"));
+		if (Mark.X > 0 && StepTime > Mark.X + 5) while (Story->IsTalking()) P->UseAbility();
+		if (Finale->GetPhase() == EPhase::Title && Mark.Y == 0) Mark.Y = StepTime;
+		if (Mark.Y > 0 && At(Mark.Y + 1)) Shot(TEXT("n8_title.png"));
+		if (Finale->GetPhase() != EPhase::Done && StepTime < 30) break;
+		Check(Finale->GetPhase() == EPhase::Done && !LocksInput() && Finale->GetNight() == 0, TEXT("morning comes and play goes on"));
+		Next();
+		break;
+	case 6:
+		P->AddMovementInput(FVector(-1, 0, 0));
+		if (StepTime < 3) break;
+		{
+			int32 Seen = 0;
+			for (const AFarmRobber* R : Finale->GetRobbers()) Seen += !R->IsGone();
+			Check(Seen == 0 && P->GetVelocity().Size2D() > 200 && P->GetController()->GetViewTarget() == P, FString::Printf(TEXT("robbers are gone (%d left) and the donkey walks"), Seen));
+		}
+		Next();
+		break;
+	default: FinishTest(); break;
+	}
+}
+
+// Being chased, caught and getting away; mended fences; the list of pranks
+void AFarmGameMode::TickFarmerTest()
+{
+	AFarmPlayer* P = Cast<AFarmPlayer>(UGameplayStatics::GetPlayerPawn(this, 0));
+	if (!P || GetWorld()->GetTimeSeconds() < 3) return;
+	const float Dt = GetWorld()->GetDeltaSeconds();
+	StepTime += Dt;
+	P->bAlwaysRun = true;
+	AFarmNeighbor* F = Story->GetNeighbor(EQuest::Farmer);
+	auto Next = [&] { ++Step; StepTime = 0; Mark = FVector::ZeroVector; };
+	auto Shot = [](const TCHAR* Name) { FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / TEXT("SelfTest") / Name, true, false); };
+	auto Look = [&](const FVector& At) { if (P->GetController()) P->GetController()->SetControlRotation(FRotator(-16, (At - P->GetActorLocation()).Rotation().Yaw, 0)); };
+	auto Fences = [&](int32* Near = nullptr) -> UInstancedStaticMeshComponent*
+	{
+		UInstancedStaticMeshComponent* Best = nullptr;
+		float Far = MAX_flt;
+		for (TActorIterator<AFarmScatter> It(GetWorld()); It; ++It)
+		{
+			UInstancedStaticMeshComponent* I = It->Instances;
+			if (!I->GetStaticMesh() || I->GetStaticMesh()->GetName() != TEXT("SM_Fence")) continue;
+			for (int32 i = 0; i < I->GetInstanceCount(); ++i)
+			{
+				FTransform At;
+				I->GetInstanceTransform(i, At, true);
+				if (const float D = FVector::Dist2D(At.GetLocation(), F->HomeFeet); D < Far) { Far = D; Best = I; if (Near) *Near = i; }
+			}
+		}
+		return Best;
+	};
+	const bool bFirst = StepTime <= Dt * 1.5f;
+	switch (Step)
+	{
+	case 0:
+		if (bFirst) { for (AFarmBuddy* B : Buddies) B->Join(); P->Become(EAnimal::Donkey, OnGround(GetWorld(), F->HomeFeet + FVector(-900, -700, 0))); }
+		Look(F->GetActorLocation());
+		if (StepTime < 4) break;
+		Chaos->Score = 500;
+		F->Knock(FVector(200, 100, 420));
+		Next();
+		break;
+	case 1: // Stands still and gets caught
+		Look(F->GetActorLocation());
+		if (F->IsChasing() && Mark.X == 0) { Mark.X = StepTime; Check(true, TEXT("farmer gets up and gives chase: ") + ToastText); }
+		if (Mark.X > 0 && StepTime > Mark.X + 1.1f && StepTime - Dt <= Mark.X + 1.1f)
+		{
+			Shot(TEXT("f1_chase.png"));
+			Check(Chaos->Heat > .8f && Music->Synth->Tempo > 1.12f && Music->Synth->Target[5] == 1.f, FString::Printf(TEXT("music races during the chase, tempo %.2f"), Music->Synth->Tempo.load()));
+		}
+		if (Mark.X > 0 && !F->IsChasing() && Mark.Y == 0) { Mark.Y = StepTime; Check(Chaos->Score == 400 && !IsTowerComplete(), TEXT("caught: ") + ToastText); }
+		if (Mark.Y > 0 && StepTime > Mark.Y + .35f && StepTime - Dt <= Mark.Y + .35f) Shot(TEXT("f2_caught.png"));
+		if (StepTime < 16 && (Mark.Y == 0 || StepTime < Mark.Y + 5)) break;
+		if (Mark.Y == 0) Check(false, TEXT("farmer never caught the donkey"));
+		Next();
+		break;
+	case 2: // Runs away along the road
+	{
+		static const FVector2D Road[] = { { 0, 400 }, { -1200, 300 }, { -2800, -300 }, { -4400, 200 }, { -6200, 700 }, { -8000, -400 } };
+		if (bFirst) { P->Become(EAnimal::Donkey, OnGround(GetWorld(), FVector(Road[0], 0))); F->PlaceAt(OnGround(GetWorld(), FVector(500, 700, 0)), 200); F->Chase(TEXT("거기 서!")); Mark.X = 1; }
+		const FVector2D Way = Road[int32(Mark.X)] - FVector2D(P->GetActorLocation());
+		P->AddMovementInput(FVector(Way.GetSafeNormal(), 0));
+		if (Way.Size() < 200 && Mark.X < 5) Mark.X += 1;
+		if (F->IsChasing() && StepTime < 26) break;
+		Check(Chaos->Pranks[static_cast<int32>(EPrank::Escape)].IsDone(), FString::Printf(TEXT("got away after %.1f s: "), StepTime) + ToastText);
+		Next();
+		break;
+	}
+	case 3: // A broken fence is mended
+		if (bFirst)
+		{
+			int32 i = 0;
+			UInstancedStaticMeshComponent* Fence = Fences(&i);
+			Top = Fence->GetInstanceCount();
+			P->Become(EAnimal::Donkey, OnGround(GetWorld(), FVector(-3500, 0, 0)));
+			Chaos->BreakFence(Fence, i, FVector(1, 0, 0), 800);
+			Chaos->Gaps.Last().Since = -100;
+			Pace = Fence->GetInstanceCount();
+			F->PlaceAt(F->HomeFeet, F->HomeYaw);
+		}
+		if (Fences()->GetInstanceCount() < Top && StepTime < 25) break;
+		Check(Pace == Top - 1 && Fences()->GetInstanceCount() == Top, FString::Printf(TEXT("farmer mends the fence, %.0f to %.0f and back after %.1f s"), Top, Pace, StepTime));
+		F->PlaceAt(OnGround(GetWorld(), FVector(-900, -300, 0)), 0); // Far from home for the next step
+		Next();
+		break;
+	case 4: // Finds the way home, around the buildings
+		if (FVector::Dist2D(F->GetActorLocation(), F->HomeFeet) > 30 && StepTime < 25) break;
+		Check(FVector::Dist2D(F->GetActorLocation(), F->HomeFeet) < 31, FString::Printf(TEXT("farmer walks home in %.1f s"), StepTime));
+		Check(Music->Synth->Tempo == 1.f && Music->Synth->Target[5] == 0.f, FString::Printf(TEXT("music is calm again, heat %.2f"), Chaos->Heat));
+		Next();
+		break;
+	case 5: // Every prank is possible on this map
+	{
+		int32 Hay = 0, Pumpkins = 0, Trees = 0;
+		AFarmProp* Bale = nullptr;
+		for (TActorIterator<AFarmProp> It(GetWorld()); It; ++It) { Pumpkins += It->bBursts; if (It->Name.Contains(TEXT("Hay"))) { ++Hay; Bale = *It; } }
+		for (TObjectIterator<UStaticMeshComponent> It; It; ++It) if (It->GetWorld() == GetWorld() && It->GetStaticMesh() && It->GetStaticMesh()->GetName().StartsWith(TEXT("SM_Farm_Tree"))) ++Trees;
+		if (bFirst)
+		{
+			Check(Hay >= 2 && Pumpkins >= 10 && Trees > 0, FString::Printf(TEXT("%d bales, %d pumpkins, %d apple trees"), Hay, Pumpkins, Trees));
+			Bale->HitAt = GetWorld()->GetTimeSeconds();
+			Bale->Body->SetWorldLocation(FVector(-2600, 5000, 200), false, nullptr, ETeleportType::TeleportPhysics);
+			Bale->Body->WakeRigidBody();
+		}
+		if (StepTime < 2) break;
+		Check(Chaos->Pranks[static_cast<int32>(EPrank::Pond)].IsDone(), TEXT("bale in the pond counts: ") + ToastText);
+		Next();
+		break;
+	}
+	case 6: // Fill the list
+		if (bFirst)
+		{
+			bFullList = true;
+			Look(P->GetActorLocation() + FVector(100, 0, 0));
+			for (int32 i = 0; i < Chaos->Pranks.Num(); ++i) if (i != static_cast<int32>(EPrank::Miller)) Chaos->Did(static_cast<EPrank>(i), 50);
+			Check(Chaos->CountDone() == 9 && !ToastText.Contains(TEXT("전설")), TEXT("nine pranks done"));
+		}
+		if (StepTime > 1 && StepTime - Dt <= 1) { Chaos->Did(EPrank::Miller); Check(Chaos->CountDone() == 10 && ToastText.Contains(TEXT("전설")), ToastText); }
+		if (StepTime > 1.4f && StepTime - Dt <= 1.4f) Shot(TEXT("f3_list.png"));
+		if (StepTime < 5) break;
+		Check(Effects->CountFlying() == 0, FString::Printf(TEXT("effects clear away, %d left"), Effects->CountFlying()));
+		Next();
+		break;
+	default: FinishTest(); break;
+	}
+}
+
 // Rams everything there is to ram, with the whole tower up
 void AFarmGameMode::TickRamTest()
 {
@@ -681,6 +950,7 @@ void AFarmGameMode::TickRamTest()
 	auto FindProp = [&](const TCHAR* Name) -> AFarmProp* { for (TActorIterator<AFarmProp> It(GetWorld()); It; ++It) if (It->Name == Name && Aim(*It, It->GetActorLocation())) return *It; return nullptr; };
 	auto Fences = [&] { int32 N = 0; for (TActorIterator<AFarmScatter> It(GetWorld()); It; ++It) if (It->Instances->GetStaticMesh() && It->Instances->GetStaticMesh()->GetName() == TEXT("SM_Fence")) N += It->Instances->GetInstanceCount(); return N; };
 	const bool bFirst = StepTime <= Dt * 1.5f;
+	if (Step < 6) Story->GetNeighbor(EQuest::Farmer)->CalmDown(); // Being chased has a run of its own: "farmer"
 
 	switch (Step)
 	{
@@ -712,9 +982,10 @@ void AFarmGameMode::TickRamTest()
 			Pace = Target->GetActorLocation().X;
 		}
 		if (StepTime > .8f && StepTime < 2.6f) Run(FVector2D(Mark));
-		if (Step == 2 && StepTime > 1.75f && StepTime - Dt <= 1.75f) Shot(TEXT("r2_hay.png"));
+		if (Step == 2 && Mark.Z == 0 && Chaos->Score > Top) { Mark.Z = StepTime; }
+		if (Step == 2 && Mark.Z > 0 && StepTime > Mark.Z + .12f && StepTime - Dt <= Mark.Z + .12f) Shot(TEXT("r2_hay.png"));
 		if (StepTime < 3.2f) break;
-		if (Step == 4) Check(!Target.IsValid() && Chaos->Score > Top, TEXT("pumpkin bursts"));
+		if (Step == 4) Check(!Target.IsValid() && Chaos->Score > Top, FString::Printf(TEXT("pumpkin bursts, score %.0f to %d, donkey %.0f cm away, last words: %s"), Top, Chaos->Score, Target.IsValid() ? FVector::Dist2D(Target->GetActorLocation(), P->GetActorLocation()) : 0., *ToastText));
 		else Check(Target.IsValid() && Target->GetVelocity().Size() < 3000 && Chaos->Score > Top && Target->GetActorLocation().Z > 100, FString::Printf(TEXT("%s flies off, score %d"), Names[Step - 2], Chaos->Score));
 		Next();
 		break;
@@ -938,7 +1209,7 @@ void AFarmGameMode::TickSelfTest(float DeltaTime)
 		}
 		else { Check(Found == Total && Total == 15, FString::Printf(TEXT("all treasure found (%d/%d)"), Found, Total)); Next(); }
 		break;
-	case 12: if (StepTime > .5f) { Shot(TEXT("4_all.png")); Next(); Step = 23; } break; // The jumps are a run of their own: "jump"
+	case 12: if (StepTime > .5f) { Shot(TEXT("4_all.png")); Next(); Step = 24; } break; // The jumps are a run of their own: "jump"
 	case 13: case 14: case 15: case 16: case 17: case 18: case 19: case 20: case 21: // Every animal jumps, walking and running, with real key events
 	{
 		// Step 21: letting go of Shift goes back to walking
@@ -988,7 +1259,23 @@ void AFarmGameMode::TickSelfTest(float DeltaTime)
 		Next();
 		break;
 	}
-	case 23: if (StepTime > 1.f) { FinishTest(); Next(); } break;
+	case 23: // The left mouse button jumps while running diagonally
+	{
+		auto Key = [](FKey K, bool bDown) { const FKeyEvent E(K, FModifierKeysState(), 0, false, 0, 0); if (bDown) FSlateApplication::Get().ProcessKeyDownEvent(E); else FSlateApplication::Get().ProcessKeyUpEvent(E); };
+		auto At = [&](float T) { return StepTime >= T && StepTime - DeltaTime < T; };
+		APlayerController* PC = Cast<APlayerController>(P->GetController());
+		if (bFirst) { Put(FVector(-3500, 0, 90)); Top = 0; }
+		if (At(.5f)) for (FKey K : { EKeys::W, EKeys::D, EKeys::LeftShift }) Key(K, true);
+		if (At(1.5f)) { Pace = P->GetVelocity().Size2D(); PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftMouseButton, IE_Pressed, 1.f)); }
+		if (At(1.6f)) PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftMouseButton, IE_Released, 0.f));
+		if (StepTime > 1.5f) Top = FMath::Max<float>(Top, P->GetFeet().Z - Land(P->GetActorLocation()).Z);
+		if (StepTime < 2.6f) break;
+		for (FKey K : { EKeys::W, EKeys::D, EKeys::LeftShift }) Key(K, false);
+		Check(Pace > 850 && Top > 60, FString::Printf(TEXT("left click jumps %.0f cm while running diagonally at %.0f cm/s"), Top, Pace));
+		Next();
+		break;
+	}
+	case 24: if (StepTime > 1.f) { FinishTest(); Next(); } break;
 	default: break;
 	}
 }

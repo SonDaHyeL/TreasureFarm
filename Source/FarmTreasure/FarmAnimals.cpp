@@ -128,6 +128,32 @@ UStaticMeshComponent* AddProp(AActor* Owner, USceneComponent* Parent, const FStr
 	return C;
 }
 
+bool StepAround(AActor* Who, FVector& Feet, float& Side, const FVector& Goal, float Speed, float DeltaTime, bool& bFence)
+{
+	const FVector Way = (Goal - Feet).GetSafeNormal2D();
+	FCollisionQueryParams Query;
+	Query.AddIgnoredActor(Who);
+	for (float Angle : { 0.f, 30.f, 60.f, 95.f, -30.f, -60.f, -95.f, 135.f, -135.f })
+	{
+		const FVector Dir = Way.RotateAngleAxis(Angle * Side, FVector::UpVector);
+		const FVector Ahead = OnGround(Who->GetWorld(), Feet + Dir * 90);
+		if (Ahead.Z > Feet.Z + 95) continue; // Too steep
+		bFence = false;
+		FHitResult Hit;
+		if (Who->GetWorld()->SweepSingleByObjectType(Hit, Feet + FVector(0, 0, 85), Ahead + FVector(0, 0, 85), FQuat::Identity, FCollisionObjectQueryParams(ECC_WorldStatic), FCollisionShape::MakeSphere(32), Query))
+		{
+			const UStaticMeshComponent* M = Cast<UStaticMeshComponent>(Hit.GetComponent());
+			bFence = M && M->GetStaticMesh() && M->GetStaticMesh()->GetName() == TEXT("SM_Fence");
+			if (!bFence && Hit.ImpactNormal.Z < .6f) continue;
+		}
+		if (Angle != 0 && Angle * Side * Side < 0) Side = -Side; // Keep going round the same way
+		Feet = OnGround(Who->GetWorld(), Feet + Dir * FMath::Min<double>(Speed * DeltaTime, FVector::Dist2D(Goal, Feet)));
+		Who->SetActorLocationAndRotation(Feet, FMath::RInterpTo(Who->GetActorRotation(), FRotator(0, Dir.Rotation().Yaw, 0), DeltaTime, 9));
+		return true;
+	}
+	return false;
+}
+
 // ---------------------------------------------------------------- Visual
 
 void UAnimalVisual::Setup(EAnimal Kind)
@@ -375,6 +401,7 @@ void AFarmPlayer::ReadInput(float DeltaTime)
 	if (!PC) return;
 	AFarmGameMode* Game = GetWorld()->GetAuthGameMode<AFarmGameMode>();
 	if (PC->WasInputKeyJustPressed(EKeys::Escape) && Game) Game->AskToQuit();
+	if (PC->WasInputKeyJustPressed(EKeys::Tab) && Game) Game->bFullList = !Game->bFullList;
 	float MX = 0, MY = 0;
 	PC->GetInputMouseDelta(MX, MY);
 	FRotator R = PC->GetControlRotation();
@@ -382,11 +409,12 @@ void AFarmPlayer::ReadInput(float DeltaTime)
 	R.Pitch = FMath::Clamp(FRotator::NormalizeAxis(R.Pitch) + MY * 2.2f, -65.f, 20.f);
 	PC->SetControlRotation(R);
 
-	const bool bSpace = PC->IsInputKeyDown(EKeys::SpaceBar) || IsSpaceHeldOnKeyboard();
-	const bool bJump = bSpace && !bSpaceHeld, bLetGo = !bSpace && bSpaceHeld;
+	// The left mouse button jumps too: many keyboards cannot send Space while two or three other keys are held, but the mouse always gets through
+	const bool bSpace = PC->IsInputKeyDown(EKeys::SpaceBar) || IsSpaceHeldOnKeyboard(), bClick = PC->WasInputKeyJustPressed(EKeys::LeftMouseButton);
+	const bool bJump = (bSpace && !bSpaceHeld) || bClick;
 	bSpaceHeld = bSpace;
 	// Kept in the log: shows what the keyboard really reported when a jump goes missing
-	if (bJump) UE_LOG(LogTemp, Display, TEXT("KEYS space (game %d, windows %d) shift %d w %d ground %d speed %.0f"), PC->IsInputKeyDown(EKeys::SpaceBar), IsSpaceHeldOnKeyboard(), PC->IsInputKeyDown(EKeys::LeftShift), PC->IsInputKeyDown(EKeys::W), GetCharacterMovement()->IsMovingOnGround(), GetVelocity().Size2D());
+	if (bJump) UE_LOG(LogTemp, Display, TEXT("KEYS %s (game %d, windows %d) shift %d w %d a %d s %d d %d ground %d speed %.0f"), bClick ? TEXT("click") : TEXT("space"), PC->IsInputKeyDown(EKeys::SpaceBar), IsSpaceHeldOnKeyboard(), PC->IsInputKeyDown(EKeys::LeftShift), PC->IsInputKeyDown(EKeys::W), PC->IsInputKeyDown(EKeys::A), PC->IsInputKeyDown(EKeys::S), PC->IsInputKeyDown(EKeys::D), GetCharacterMovement()->IsMovingOnGround(), GetVelocity().Size2D());
 	if (Game && Game->LocksInput())
 	{
 		if (PC->WasInputKeyJustPressed(EKeys::E)) UseAbility();
@@ -401,8 +429,15 @@ void AFarmPlayer::ReadInput(float DeltaTime)
 	const FAnimalSpec& S = GetAnimalSpec(Current);
 	// W twice and hold: runs until W is let go. Some keyboards cannot send Shift, W and Space together
 	SinceForward += DeltaTime;
-	if (PC->WasInputKeyJustPressed(EKeys::W) || PC->WasInputKeyJustPressed(EKeys::Up)) { bDash = SinceForward < .3f; SinceForward = 0; }
-	if (Down(EKeys::W, EKeys::Up) == 0) bDash = false;
+	const bool bForward = Down(EKeys::W, EKeys::Up) > 0; // Followed here, because "just pressed" can be seen twice for one press
+	if (bForward && !bForwardHeld)
+	{
+		bDash = SinceForward < .3f;
+		UE_LOG(LogTemp, Display, TEXT("KEYS forward, %.2f s after the last one%s"), SinceForward, bDash ? TEXT(", runs") : TEXT(""));
+		SinceForward = 0;
+	}
+	bForwardHeld = bForward;
+	if (!bForward) bDash = false;
 	GetCharacterMovement()->MaxWalkSpeed = bDash || Down(EKeys::LeftShift, EKeys::RightShift) > 0 || PC->IsInputKeyDown(EKeys::RightMouseButton) || bAlwaysRun ? S.Run : S.Walk;
 	// A press just before landing, or just after a bump threw the animal off the ground, still counts
 	OffGround = GetCharacterMovement()->IsMovingOnGround() ? 0.f : OffGround + DeltaTime;
@@ -418,7 +453,7 @@ void AFarmPlayer::ReadInput(float DeltaTime)
 		if (bGround || bJustLeft) SinceJump = 0;
 		JumpWanted = bGround || bJustLeft || Current == EAnimal::Rooster ? 0.f : JumpWanted - DeltaTime;
 	}
-	if (bLetGo) StopJumping();
+	// Letting go must not call StopJumping: a tap just before landing would cancel the jump it asked for. The engine clears it after the jump
 	if (PC->WasInputKeyJustPressed(EKeys::E)) UseAbility();
 	const FKey Keys[] = { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four };
 	for (int32 i = 0; i < 4; ++i)
@@ -435,6 +470,10 @@ void AFarmPlayer::Tick(float DeltaTime)
 	const float Half = GetAnimalSpec(Current).HalfHeight;
 	Arm->TargetArmLength = FMath::FInterpTo(Arm->TargetArmLength, 260.f + Half * 3.2f + Riders * 55.f, DeltaTime, 4.f);
 	Arm->SetRelativeLocation(FVector(0, 0, FMath::FInterpTo(Arm->GetRelativeLocation().Z, Half * .8f + Riders * 22.f, DeltaTime, 4.f)));
+	const float Now = GetWorld()->GetTimeSeconds();
+	Rattle *= FMath::Exp(-6 * DeltaTime);
+	Arm->SocketOffset = FVector(0, FMath::Sin(Now * 71), FMath::Sin(Now * 93)) * Rattle * 16;
+	Camera->SetFieldOfView(FMath::FInterpTo(Camera->FieldOfView, GetVelocity().Size2D() > 650 ? 98.f : 90.f, DeltaTime, 5.f)); // Feels faster
 	UCharacterMovementComponent* M = GetCharacterMovement();
 	if (M->IsMovingOnGround()) FlapsLeft = MaxFlaps;
 	// The rooster drifts down gently.

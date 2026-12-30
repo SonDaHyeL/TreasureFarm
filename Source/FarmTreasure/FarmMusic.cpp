@@ -90,6 +90,24 @@ void FFarmSynth::Compose()
 		}
 	}
 
+	// The rush: a shaker, claps after the beat and a scampering tune
+	const float Bright[] = { 1.f, .3f, .3f, .12f };
+	for (int32 Bar = 0; Bar < 16; ++Bar)
+	{
+		const int32* K = Chord[Song[Bar]];
+		const int32 Run[] = { 0, 1, 2, 3, 2, 1, 2, 1 };
+		for (int32 i = 0; i < 16; ++i)
+		{
+			const float B = Bar * 4 + i * .25f;
+			const int32 N = Run[i % 8];
+			Note(Stems[5], B, .2f, (N == 3 ? K[0] + 12 : K[N]) + 12, i % 4 ? .05f : .075f, Bright, .003f, .09f);
+			TArray<float> Hit = Slide(.045f, 2400, 2400, i % 2 ? .07f : .11f, .018f, 1.f);
+			if (i % 4 == 2) Append(Hit, Slide(.09f, 1100, 700, .22f, .025f, .95f), 0.f);
+			const int32 Start = FMath::RoundToInt(B * BeatSeconds * Rate);
+			for (int32 s = 0; s < Hit.Num(); ++s) Stems[5][(Start + s) % Length] += Hit[s];
+		}
+	}
+
 	struct FTone { float Midi, Length; };
 	const FTone Tune[] = {
 		{76,1},{79,1},{76,.5f},{74,.5f},{72,1},   {74,.5f},{76,.5f},{79,1},{84,2},   {81,1},{84,.5f},{81,.5f},{79,1},{77,1},   {76,1},{79,1},{76,2},
@@ -117,29 +135,59 @@ void FFarmSynth::Compose()
 	for (float P : { 392.f, 784.f, 1177.f, 1650.f }) Append(Sound(EFarmSound::Bell), Slide(2.4f, P, P, 60.f / P, .8f), 0.f);
 	FRandomStream Rand(5);
 	for (int32 i = 0; i < 90; ++i) Append(Sound(EFarmSound::Clap), Slide(.04f, 900, 700, Rand.FRandRange(.05f, .16f), .015f, 1.f), Rand.FRandRange(0.f, 2.6f));
+	// Hitting things
+	Append(Sound(EFarmSound::Thud), Slide(.24f, 115, 42, .55f, .08f, .3f), 0.f);
+	Append(Sound(EFarmSound::Thud), Slide(.2f, 500, 300, .22f, .07f, 1.f), .01f); // Straw
+	Append(Sound(EFarmSound::Barrel), Slide(.26f, 225, 160, .4f, .07f, .12f, .4f), 0.f);
+	Append(Sound(EFarmSound::Barrel), Slide(.2f, 270, 200, .2f, .05f, .12f, .4f), .11f);
+	Append(Sound(EFarmSound::Crack), Slide(.24f, 170, 70, .4f, .06f, .4f), 0.f);
+	for (float Snap : { 0.f, .025f, .06f, .11f, .17f }) Append(Sound(EFarmSound::Crack), Slide(.05f, 1500, 500, .38f - Snap, .014f, .85f), Snap);
+	Append(Sound(EFarmSound::Splat), Slide(.2f, 300, 70, .5f, .06f, .7f), 0.f);
+	Append(Sound(EFarmSound::Splat), Slide(.14f, 750, 180, .2f, .04f, .5f), .06f);
+	Append(Sound(EFarmSound::Crash), Slide(.35f, 130, 38, .6f, .1f, .4f), 0.f);
+	for (int32 i = 0; i < 8; ++i) Append(Sound(EFarmSound::Crash), Slide(.16f, Rand.FRandRange(180.f, 420.f), 120, .26f - i * .02f, .045f, .3f, .4f), .1f + i * .085f);
+	Append(Sound(EFarmSound::Ding), Slide(.4f, Hz(79), Hz(79), .13f, .11f), 0.f);
+	Append(Sound(EFarmSound::Ding), Slide(.3f, Hz(91), Hz(91), .05f, .07f), 0.f);
+	for (int32 i = 0; i < 16; ++i) Append(Sound(EFarmSound::Whistle), Slide(.045f, i % 2 ? 2050 : 2300, i % 2 ? 2300 : 2050, .11f, 1.f, .12f), (i < 5 ? 0.f : .1f) + i * .042f);
+	const float Sad[] = { 311, 294, 277, 247 };
+	for (int32 i = 0; i < 4; ++i) Append(Sound(EFarmSound::Caught), Slide(i == 3 ? .8f : .24f, Sad[i], Sad[i] * (i == 3 ? .84f : .97f), .11f, i == 3 ? .5f : .3f, 0.f, .7f), i * .25f);
+	Append(Sound(EFarmSound::Splash), Slide(.7f, 900, 300, .4f, .2f, 1.f), 0.f);
+	Append(Sound(EFarmSound::Splash), Slide(.25f, 260, 620, .16f, .1f), .09f);
+	Append(Sound(EFarmSound::Hammer), Slide(.09f, 850, 600, .3f, .02f, .35f), 0.f);
 	bReady = true;
 }
 
 void FFarmSynth::Mix(TArrayView<int16> Out)
 {
 	if (!bReady) { FMemory::Memzero(Out.GetData(), Out.Num() * sizeof(int16)); return; }
-	int32 Next;
-	while (Pending.Dequeue(Next)) Voices.Emplace(Next, 0);
-	int32 P = Position;
+	FVoice Next;
+	while (Pending.Dequeue(Next)) if (Voices.Num() < 24) Voices.Add(Next);
+	const int32 Length = Stems[0].Num();
 	for (int16& Sample : Out)
 	{
 		float V = 0.f;
+		const int32 P = static_cast<int32>(Exact);
+		const float Part = float(Exact - P);
+		Pace += (Tempo - Pace) * .00004f; // Winds up and down over a second or so
 		for (int32 s = 0; s < NumStems; ++s)
 		{
 			Gain[s] += (Target[s] - Gain[s]) * .00006f; // Fades over about a second
-			V += Stems[s][P] * Gain[s];
+			V += FMath::Lerp(Stems[s][P], Stems[s][(P + 1) % Length], Part) * Gain[s];
 		}
-		P = (P + 1) % Stems[0].Num();
-		for (TPair<int32, int32>& Voice : Voices) if (Voice.Value < Sounds[Voice.Key].Num()) V += Sounds[Voice.Key][Voice.Value++];
+		Exact += Pace;
+		if (Exact >= Length) Exact -= Length;
+		for (FVoice& Voice : Voices)
+		{
+			const TArray<float>& S = Sounds[Voice.Sound];
+			const int32 i = static_cast<int32>(Voice.At);
+			if (i + 1 >= S.Num()) continue;
+			V += FMath::Lerp(S[i], S[i + 1], float(Voice.At - i)) * Voice.Volume;
+			Voice.At += Voice.Rate;
+		}
 		Sample = static_cast<int16>(FMath::Tanh(V * 1.1f) * 32000.f);
 	}
-	Position = P;
-	Voices.RemoveAll([this](const TPair<int32, int32>& Voice) { return Voice.Value >= Sounds[Voice.Key].Num(); });
+	Position = static_cast<int32>(Exact);
+	Voices.RemoveAll([this](const FVoice& Voice) { return Voice.At + 1 >= Sounds[Voice.Sound].Num(); });
 }
 
 void UFarmMusic::Start(UWorld* World)
@@ -160,6 +208,12 @@ void UFarmMusic::Start(UWorld* World)
 		W->QueueAudio(reinterpret_cast<const uint8*>(Buffer.GetData()), Buffer.Num() * sizeof(int16));
 	});
 	Speaker = UGameplayStatics::SpawnSound2D(World, Wave, .8f, 1.f, 0.f, nullptr, false, false);
+}
+
+void UFarmMusic::SetHeat(float Heat)
+{
+	Synth->Target[5] = FMath::Clamp((Heat - .25f) / .5f, 0.f, 1.f);
+	Synth->Tempo = 1.f + .2f * FMath::Clamp((Heat - .2f) / .8f, 0.f, 1.f);
 }
 
 void UFarmMusic::Stop()

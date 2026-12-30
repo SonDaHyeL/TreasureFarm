@@ -1,6 +1,10 @@
 ﻿#include "FarmStory.h"
 #include "FarmGame.h"
 #include "FarmMusic.h"
+#include "FarmEffects.h"
+#include "FarmPerson.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -39,25 +43,15 @@ void AFarmNeighbor::Init(EQuest InQuest, const FVector& InFeet, float Yaw)
 	float Top = 190.f;
 	if (IsHuman())
 	{
-		// The pack has no people, so these two are built from shapes.
-		const bool bFarmer = Quest == EQuest::Farmer;
-		const FLinearColor Skin(.85f, .55f, .38f), Shirt = bFarmer ? FLinearColor(.6f, .07f, .05f) : FLinearColor(.85f, .82f, .72f);
-		const FLinearColor Trousers = bFarmer ? FLinearColor(.06f, .14f, .4f) : FLinearColor(.3f, .2f, .12f), Dark(.03f, .02f, .02f);
-		for (float Y : { -13.f, 13.f })
+		Person = NewObject<UFarmPerson>(this);
+		Person->SetupAttachment(Body);
+		Person->RegisterComponent();
+		if (Quest == EQuest::Farmer)
 		{
-			AddShape(this, Body, TEXT("Cylinder"), FVector(0, Y, 36), FVector(19, 19, 72), Trousers);
-			AddShape(this, Body, TEXT("Sphere"), FVector(6, Y, 7), FVector(34, 20, 16), Dark);
-			AddShape(this, Body, TEXT("Cylinder"), FVector(4, Y * 2.35f, 100), FVector(13, 13, 58), Shirt, FRotator(8, 0, -Y));
-			AddShape(this, Body, TEXT("Sphere"), FVector(8, Y * 2.75f, 72), FVector(15, 15, 15), Skin);
-			AddShape(this, Body, TEXT("Sphere"), FVector(17, Y * .5f, 154), FVector(4, 4, 6), Dark);
-			if (bFarmer) AddShape(this, Body, TEXT("Cube"), FVector(18, Y * .8f, 112), FVector(3, 6, 34), Trousers);
+			Person->Dress(TArray<FFarmWear>{ { TEXT("Outwear_036"), FLinearColor(.8f, .22f, .3f) }, { TEXT("Pants_010"), FLinearColor(.75f, .45f, 1.f) }, { TEXT("Shoe_Sneakers_009"), FLinearColor(.25f, .13f, .07f) }, { TEXT("Hairstyle_male_012") }, { TEXT("Moustache_002") } });
+			PutOnHat();
 		}
-		AddShape(this, Body, TEXT("Sphere"), FVector(0, 0, 98), FVector(42, 52, 74), Shirt);
-		AddShape(this, Body, TEXT("Sphere"), FVector(0, 0, 80), FVector(43, 53, 46), Trousers);
-		AddShape(this, Body, TEXT("Sphere"), FVector(0, 0, 150), FVector(38, 36, 42), Skin);
-		AddShape(this, Body, TEXT("Sphere"), FVector(20, 0, 149), FVector(9, 8, 8), Skin * .9f);
-		if (bFarmer) PutOnHat();
-		else AddShape(this, Body, TEXT("Sphere"), FVector(17, 0, 141), FVector(12, 24, 8), FLinearColor(.75f, .75f, .72f));
+		else Person->Dress(TArray<FFarmWear>{ { TEXT("T_Shirt_009") }, { TEXT("Pants_010") }, { TEXT("Shoe_Slippers_005") }, { TEXT("Hairstyle_male_010") }, { TEXT("Moustache_001") }, { TEXT("Glasses_004") } });
 	}
 	else
 	{
@@ -74,15 +68,19 @@ void AFarmNeighbor::Init(EQuest InQuest, const FVector& InFeet, float Yaw)
 	AddShape(this, Bubble, TEXT("Sphere"), FVector(0, 0, 0), FVector(26, 46, 30), FLinearColor::White);
 	AddShape(this, Bubble, TEXT("Sphere"), FVector(0, 14, -18), FVector(9, 9, 9), FLinearColor::White);
 	for (float X : { -12.f, 12.f }) for (float Y : { -11.f, 0.f, 11.f }) AddShape(this, Bubble, TEXT("Sphere"), FVector(X, Y, 0), FVector(6, 6, 6), FLinearColor(.05f, .05f, .05f));
+	Fury = NewObject<USceneComponent>(this); // A red exclamation mark
+	Fury->SetupAttachment(RootComponent);
+	Fury->SetRelativeLocation(FVector(0, 0, Top + 25));
+	Fury->RegisterComponent();
+	AddShape(this, Fury, TEXT("Cone"), FVector(0, 0, 38), FVector(20, 20, 44), FLinearColor(.9f, .02f, .01f), FRotator(180, 0, 0));
+	AddShape(this, Fury, TEXT("Sphere"), FVector(0, 0, 5), FVector(14), FLinearColor(.9f, .02f, .01f));
+	Fury->SetVisibility(false, true);
 	PlaceAt(InFeet, Yaw);
 }
 
 void AFarmNeighbor::PutOnHat()
 {
-	const FLinearColor Straw(.85f, .6f, .2f);
-	AddShape(this, Body, TEXT("Cylinder"), FVector(0, 0, 167), FVector(66, 66, 4), Straw);
-	AddShape(this, Body, TEXT("Sphere"), FVector(0, 0, 170), FVector(38, 38, 34), Straw);
-	AddShape(this, Body, TEXT("Cylinder"), FVector(0, 0, 171), FVector(40, 40, 6), FLinearColor(.5f, .05f, .03f));
+	if (Person) Person->Wear({ TEXT("Hat_010") });
 }
 
 void AFarmNeighbor::PlaceAt(const FVector& InFeet, float Yaw)
@@ -99,26 +97,145 @@ void AFarmNeighbor::Knock(const FVector& Speed)
 	Tumble.Start(Speed);
 }
 
+void AFarmNeighbor::CalmDown()
+{
+	if (Tumble.IsActive()) { Tumble = FTumble(); PlaceAt(OnGround(GetWorld(), GetActorLocation()), GetActorRotation().Yaw); }
+	bChasing = false;
+	Seen = 0;
+	Moving = Hammering = 0;
+	Patience = 12;
+}
+
+void AFarmNeighbor::Chase(const FString& Shout)
+{
+	AFarmGameMode* G = GetWorld()->GetAuthGameMode<AFarmGameMode>();
+	bChasing = true;
+	ChaseTime = Stuck = Hammering = 0;
+	Rest = .5f;
+	Seen = 0;
+	G->Toast(Shout);
+	G->GetChaos()->Noise(EFarmSound::Whistle, GetActorLocation());
+}
+
+void AFarmNeighbor::Witness(const FVector& At)
+{
+	if (bChasing || Patience > 0 || Tumble.IsActive() || FVector::Dist2D(At, Feet) > 2500) return;
+	SeenLeft = 8;
+	if (++Seen == 2) Startle();
+	if (Seen >= 4) Chase(TEXT("농부: 내 농장을 다 부술 셈이냐! 거기 서!"));
+}
+
+bool AFarmNeighbor::StepTo(const FVector& Goal, float Speed, float DeltaTime)
+{
+	bool bFence = false;
+	if (!StepAround(this, Feet, Side, Goal, Speed, DeltaTime, bFence)) return false;
+	if (bFence && Vault <= 0) Vault = 1;
+	Moving = Speed;
+	return true;
+}
+
+void AFarmNeighbor::Work(AFarmGameMode* G, float DeltaTime)
+{
+	AFarmPlayer* P = Cast<AFarmPlayer>(UGameplayStatics::GetPlayerPawn(this, 0));
+	if (!P || G->LocksInput()) return;
+	AFarmChaos* Chaos = G->GetChaos();
+	Patience -= DeltaTime;
+	if ((SeenLeft -= DeltaTime) < 0) Seen = 0;
+	if ((Rest -= DeltaTime) > 0) return;
+	if (bChasing)
+	{
+		ChaseTime += DeltaTime;
+		const float Far = FVector::Dist2D(P->GetFeet(), Feet);
+		Stuck = StepTo(P->GetFeet(), FMath::Min(720.f, 580 + ChaseTime * 8), DeltaTime) ? 0.f : Stuck + DeltaTime;
+		const bool bWater = OnGround(GetWorld(), Feet, true).Z > OnGround(GetWorld(), Feet).Z + 45;
+		if (Far < 125 && FMath::Abs(P->GetFeet().Z - Feet.Z) < 140 && !P->IsStunned())
+		{
+			CalmDown();
+			Rest = 2;
+			Chaos->Caught(P, Feet);
+		}
+		else if (Far > 2600 || ChaseTime > 24 || Stuck > 2 || bWater)
+		{
+			CalmDown();
+			Rest = 2.5f; // Out of breath
+			G->Toast(bWater ? TEXT("농부: 으악, 물은 질색이야! 이번만 봐준다!") : TEXT("농부: 헉, 헉… 발 한번 빠르구먼!"));
+			Chaos->Add(50);
+			Chaos->Did(EPrank::Escape);
+		}
+		return;
+	}
+	// Quiet again: mends the nearest gap in a fence, then goes home
+	FFenceGap* Gap = nullptr;
+	const float Now = GetWorld()->GetTimeSeconds();
+	for (FFenceGap& X : Chaos->Gaps)
+	{
+		const FVector At = X.At.GetLocation();
+		if (Now - X.Since < 12 || FVector::Dist2D(At, HomeFeet) > 6000 || FVector::Dist2D(At, P->GetActorLocation()) < 500) continue;
+		if (!Gap || FVector::Dist2D(At, Feet) < FVector::Dist2D(Gap->At.GetLocation(), Feet)) Gap = &X;
+	}
+	const FVector Goal = Gap ? Gap->At.GetLocation() : HomeFeet;
+	if (FVector::Dist2D(Goal, Feet) > (Gap ? 130 : 25))
+	{
+		Hammering = 0;
+		Stuck = StepTo(Goal, 300, DeltaTime) ? 0.f : Stuck + DeltaTime;
+		if (Stuck > 4) { Stuck = 0; if (Gap) Gap->Since = Now + 60; else PlaceAt(HomeFeet, HomeYaw); }
+		return;
+	}
+	if (!Gap) { SetActorRotation(FMath::RInterpTo(GetActorRotation(), FRotator(0, HomeYaw, 0), DeltaTime, 4)); return; }
+	SetActorRotation(FRotator(0, (Goal - Feet).Rotation().Yaw, 0));
+	const float Before = Hammering;
+	Hammering += DeltaTime;
+	if (int32(Before / .45f) != int32(Hammering / .45f)) { Chaos->Noise(EFarmSound::Hammer, Feet, .8f); G->GetEffects()->Bits(Goal + FVector(0, 0, 70), 3, 6, FLinearColor(.55f, .32f, .13f), 160); }
+	if (Hammering < 2) return;
+	Hammering = 0;
+	if (Gap->Many.IsValid()) Gap->Many->AddInstance(Gap->At, true);
+	G->GetEffects()->Dust(Goal + FVector(0, 0, 40), 4, 45);
+	Chaos->Gaps.RemoveAtSwap(int32(Gap - Chaos->Gaps.GetData()));
+}
+
 void AFarmNeighbor::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 	Age += DeltaTime;
-	Bubble->SetVisibility(bWantsToTalk, true);
+	Bubble->SetVisibility(bWantsToTalk && !bChasing, true);
 	Bubble->AddLocalRotation(FRotator(0, 40 * DeltaTime, 0));
+	Fury->SetVisibility(bChasing, true);
+	Fury->AddLocalRotation(FRotator(0, 200 * DeltaTime, 0));
 	if (Tumble.IsActive())
 	{
 		if (Tumble.Tick(this, Middle(), IsHuman() ? 28.f : Middle() * .55f, DeltaTime))
 		{
-			PlaceAt(OnGround(GetWorld(), GetActorLocation()), HomeYaw);
+			PlaceAt(OnGround(GetWorld(), GetActorLocation()), IsHuman() ? GetActorRotation().Yaw : HomeYaw);
 			Startle();
 			const TCHAR* Farmer[] = { TEXT("농부: 야! 이 당나귀 녀석, 거기 서!"), TEXT("농부: 아이고 허리야… 오늘만 몇 번째야!"), TEXT("농부: 음악대가 아니라 사고뭉치대구먼!") };
 			const TCHAR* Miller[] = { TEXT("풍차지기: 어이쿠! 바람인 줄 알았더니 당나귀잖아!"), TEXT("풍차지기: 내 허리가 풍차처럼 돌았네그려…") };
-			if (AFarmGameMode* G = GetWorld()->GetAuthGameMode<AFarmGameMode>(); G && IsHuman()) G->Toast(Quest == EQuest::Farmer ? Farmer[FMath::RandRange(0, 2)] : Miller[FMath::RandRange(0, 1)]);
+			if (AFarmGameMode* G = GetWorld()->GetAuthGameMode<AFarmGameMode>(); G && IsHuman())
+			{
+				if (Quest == EQuest::Farmer) Chase(Farmer[FMath::RandRange(0, 2)]);
+				else G->Toast(Miller[FMath::RandRange(0, 1)]);
+			}
 		}
 		return;
 	}
+	Moving = 0;
+	if (AFarmGameMode* G = GetWorld()->GetAuthGameMode<AFarmGameMode>(); G && G->GetChaos() && IsHuman()) Work(G, DeltaTime); // The miller only ever walks home
+	Vault = FMath::Max(0.f, Vault - DeltaTime * 2.2f);
+	if (Person)
+	{
+		Stride += Moving * DeltaTime * .022f;
+		UFarmPerson::FPose P = UFarmPerson::Walk(Stride, FMath::Min(48.f, Moving * .1f));
+		if (bChasing) // Fists in the air
+		{
+			P.ArmL = 140 + FMath::Sin(Stride) * 24; P.ArmR = 140 - FMath::Sin(Stride) * 24;
+			P.ElbowL = P.ElbowR = 35;
+		}
+		else if (Hammering > 0) { P.ArmR = 60 + 45 * FMath::Sin(Age * 14); P.ElbowR = 40; }
+		else if (Moving <= 0) P.ArmL = 3 * FMath::Sin(Age * 1.7f);
+		Person->Pose(P);
+		Person->Look(bChasing ? UFarmPerson::EFace::Angry : Hop > 0 ? UFarmPerson::EFace::Happy : UFarmPerson::EFace::Usual);
+	}
 	Jump = FMath::Max(0.f, Jump - DeltaTime * 1.2f);
-	Body->SetRelativeLocation(FVector(0, 0, Hop + FMath::Abs(FMath::Sin(Jump * PI * 3)) * 28 * Jump));
+	Body->SetRelativeLocation(FVector(0, 0, FMath::Sin(Vault * PI) * 95 + Hop + FMath::Abs(FMath::Sin(Jump * PI * 3)) * 28 * Jump));
 	if (Visual)
 	{
 		Visual->Animate(0.f, 300.f, DeltaTime);
@@ -304,7 +421,7 @@ void AFarmStory::GotItem(EItem Item)
 
 AFarmNeighbor* AFarmStory::NeighborNear(const AFarmPlayer* P) const
 {
-	for (AFarmNeighbor* N : Neighbors) if (FVector::Dist(P->GetFeet(), N->GetActorLocation()) < 260) return N;
+	for (AFarmNeighbor* N : Neighbors) if (!N->IsChasing() && !N->Tumble.IsActive() && FVector::Dist(P->GetFeet(), N->GetActorLocation()) < 260) return N;
 	return nullptr;
 }
 
@@ -379,12 +496,12 @@ void AFarmStory::BeginConcert(AFarmPlayer* P)
 	bConcert = true;
 	for (AFarmBuddy* B : Game->GetBuddies()) B->GetOff();
 	ConcertTime = 0.f;
-	for (AFarmNeighbor* N : Neighbors) N->Tumble = FTumble();
+	for (AFarmNeighbor* N : Neighbors) N->CalmDown();
 	BellSwing = 1.f;
 	BeforeConcert = P->GetFeet();
 	Game->Sound(EFarmSound::Bell);
 	P->GetCharacterMovement()->DisableMovement();
-	for (int32 s = 0; s < FFarmSynth::NumStems; ++s) Game->GetMusic()->SetStem(s, true);
+	for (int32 s = 0; s < 5; ++s) Game->GetMusic()->SetStem(s, true);
 
 	// Neighbours who were helped fill the seats, people at the ends so nobody's view is blocked.
 	const float Seats[] = { -470, 390, -260, 570, 10 };
@@ -519,7 +636,12 @@ void AFarmStory::TickTest(float DeltaTime)
 				for (float V : S.Stems[i]) { Peak = FMath::Max(Peak, FMath::Abs(V)); Sum += V * V; }
 				Check(Peak > .05f && Peak < .75f, FString::Printf(TEXT("stem %d is audible and does not clip (peak %.2f, rms %.3f)"), i, Peak, FMath::Sqrt(Sum / S.Stems[i].Num())));
 			}
-			for (const TArray<float>& Sound : S.Sounds) Check(Sound.Num() > 100, TEXT("effect rendered"));
+			for (int32 i = 0; S.bReady && i < static_cast<int32>(EFarmSound::Count); ++i)
+			{
+				float Peak = 0;
+				for (float V : S.Sounds[i]) Peak = FMath::Max(Peak, FMath::Abs(V));
+				Check(Peak > .04f && Peak < 1.f, FString::Printf(TEXT("effect %d is audible and does not clip (peak %.2f, %.2f s)"), i, Peak, S.Sounds[i].Num() / float(FFarmSynth::Rate)));
+			}
 			Check(S.Target[1] == 1.f && S.Target[2] == 0.f && S.Target[4] == 0.f, TEXT("tune starts with only the donkey's part"));
 		}
 		Check(!Game->IsBarnOpen(), TEXT("barn starts locked"));

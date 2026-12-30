@@ -30,12 +30,27 @@ public:
 	float Hop = 0.f;
 	/** Bowled over by the band; grumbles after getting up. */
 	void Knock(const FVector& Speed);
-	void Startle() { Jump = 1.f; }
+	void Startle() { Jump = Rest = 1.f; }
+	bool IsHuman() const { return Quest == EQuest::Farmer || Quest == EQuest::Miller; }
+	/** The farmer runs after whoever makes too much trouble. */
+	void Chase(const FString& Shout);
+	/** Something was broken; after a few times within sight the farmer has had enough. */
+	void Witness(const FVector& At);
+	bool IsChasing() const { return bChasing; }
+	/** Forgets the chase and gets up, ready for a concert. */
+	void CalmDown();
 	FTumble Tumble;
 
 private:
 	float Middle() const { return IsHuman() ? 88.f : GetAnimalSpec(Quest == EQuest::Sheep ? EAnimal::Sheep : Quest == EQuest::Cow ? EAnimal::Cow : EAnimal::Duck).HalfHeight; }
-	bool IsHuman() const { return Quest == EQuest::Farmer || Quest == EQuest::Miller; }
+	/** Steps towards a place, around walls and over fences. False when there is no way. */
+	bool StepTo(const FVector& Goal, float Speed, float DeltaTime);
+	void Work(AFarmGameMode* Game, float DeltaTime);
+	UPROPERTY() TObjectPtr<class UFarmPerson> Person;
+	UPROPERTY() TObjectPtr<USceneComponent> Fury;
+	bool bChasing = false;
+	int32 Seen = 0;
+	float ChaseTime = 0.f, Rest = 0.f, Patience = 0.f, SeenLeft = 0.f, Stuck = 0.f, Vault = 0.f, Side = 1.f, Moving = 0.f, Stride = 0.f, Hammering = 0.f;
 	UPROPERTY() TObjectPtr<USceneComponent> Body;
 	UPROPERTY() TObjectPtr<USceneComponent> Bubble;
 	UPROPERTY() TObjectPtr<UAnimalVisual> Visual;
@@ -65,6 +80,7 @@ public:
 	bool InConcert() const { return bConcert; }
 	bool LocksInput() const { return IsTalking() || bConcert; }
 	int32 Helped() const;
+	AFarmNeighbor* GetNeighbor(EQuest Quest) const { return Neighbors[static_cast<int32>(Quest)]; }
 	TArray<AFarmBuddy*> FollowingKids() const;
 
 	void TickTest(float DeltaTime);

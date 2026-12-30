@@ -28,6 +28,9 @@ UStaticMeshComponent* AddShape(AActor* Owner, USceneComponent* Parent, const TCH
 /** The spot on the land below or above At; At.Z is ignored. Things that float stay on the pond instead of its bed. */
 FVector OnGround(const UWorld* World, FVector At, bool bFloats = false);
 
+/** One step for somebody on two legs, around walls and through fences. False when there is no way. */
+bool StepAround(AActor* Who, FVector& Feet, float& Side, const FVector& Goal, float Speed, float DeltaTime, bool& bFence);
+
 /** Lets an animal be heard from where it stands. */
 void Call(UWorld* World, EAnimal Kind, const FVector& At, float Volume = 1.f, float Pitch = 1.f);
 
@@ -91,6 +94,9 @@ public:
 	EAnimal GetKind() const { return Current; }
 	/** Thrown back, and no control for a moment. */
 	void Stun(float Seconds, const FVector& Push);
+	bool IsStunned() const { return StunLeft > 0; }
+	/** Rattles the camera, 1 for a full crash. */
+	void Shake(float Strength) { Rattle = FMath::Max(Rattle, Strength); }
 	bool bAlwaysRun = false; // Self test
 	int32 Riders = 0; // The camera steps back for a tall tower
 
@@ -104,8 +110,8 @@ private:
 	UPROPERTY() TObjectPtr<UAnimalVisual> Visual;
 	EAnimal Current = EAnimal::Donkey;
 	int32 FlapsLeft = MaxFlaps;
-	bool bSpaceHeld = false, bDash = false;
-	float SinceForward = 1.f;
+	bool bSpaceHeld = false, bForwardHeld = false, bDash = false;
+	float SinceForward = 1.f, Rattle = 0.f;
 	float StunLeft = 0.f, JumpWanted = 0.f, OffGround = 0.f, SinceJump = 1.f;
 };
 
