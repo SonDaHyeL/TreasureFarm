@@ -1,0 +1,18 @@
+# Unreal build output
+Binaries/
+DerivedDataCache/
+Intermediate/
+Saved/
+Packaged/
+.vs/
+*.sln
+*.slnx
+
+# From Fab: the license does not allow sharing the files in a public repository
+Content/Animals/
+Content/RabbitHoleStudio/
+Content/SphereXWater/
+
+# Editor per-user data
+Content/Developers/
+Content/Collections/

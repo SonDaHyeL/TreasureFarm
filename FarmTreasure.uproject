@@ -1,0 +1,7 @@
+{
+	"FileVersion": 3,
+	"EngineAssociation": "5.8",
+	"Category": "",
+	"Description": "Become a farm animal and hunt for treasure",
+	"Modules": [ { "Name": "FarmTreasure", "Type": "Runtime", "LoadingPhase": "Default" } ]
+}
