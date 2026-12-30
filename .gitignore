@@ -1,18 +1,34 @@
-# Unreal build output
+# Unreal build output, recreated on every machine
 Binaries/
 DerivedDataCache/
 Intermediate/
 Saved/
 Packaged/
+Build/
+
+# IDE files
 .vs/
+.vscode/
+.idea/
 *.sln
 *.slnx
+*.suo
+*.user
 
-# From Fab: the license does not allow sharing the files in a public repository
-Content/Animals/
-Content/RabbitHoleStudio/
-Content/SphereXWater/
+# Assets are ignored by default: Fab packs are large and may not be shared in a public repository.
+# Put our own assets in Content/Farm, the only folder that is committed.
+/Content/*
+!/Content/Farm/
 
-# Editor per-user data
-Content/Developers/
-Content/Collections/
+# Archives, installers, recordings, crash dumps
+*.zip
+*.7z
+*.rar
+*.exe
+*.mp4
+*.dmp
+*.log
+
+# OS files
+Thumbs.db
+desktop.ini
