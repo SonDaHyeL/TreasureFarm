@@ -28,14 +28,19 @@ public:
 	float HomeYaw = 0.f;
 	bool bWantsToTalk = true;
 	float Hop = 0.f;
+	/** Bowled over by the band; grumbles after getting up. */
+	void Knock(const FVector& Speed);
+	void Startle() { Jump = 1.f; }
+	FTumble Tumble;
 
 private:
+	float Middle() const { return IsHuman() ? 88.f : GetAnimalSpec(Quest == EQuest::Sheep ? EAnimal::Sheep : Quest == EQuest::Cow ? EAnimal::Cow : EAnimal::Duck).HalfHeight; }
 	bool IsHuman() const { return Quest == EQuest::Farmer || Quest == EQuest::Miller; }
 	UPROPERTY() TObjectPtr<USceneComponent> Body;
 	UPROPERTY() TObjectPtr<USceneComponent> Bubble;
 	UPROPERTY() TObjectPtr<UAnimalVisual> Visual;
 	FVector Feet = FVector::ZeroVector;
-	float Age = 0.f;
+	float Age = 0.f, Jump = 0.f;
 };
 
 /** Favours, conversations, the animal tower and the concert. */
@@ -57,7 +62,6 @@ public:
 
 	bool IsTalking() const { return !Speech.IsEmpty(); }
 	const FSpeech& CurrentLine() const { return Speech[0]; }
-	bool HasTower() const { return bTower; }
 	bool InConcert() const { return bConcert; }
 	bool LocksInput() const { return IsTalking() || bConcert; }
 	int32 Helped() const;
@@ -89,9 +93,9 @@ private:
 	TFunction<void()> OnSpeechDone;
 	EAsk States[static_cast<int32>(EQuest::Count)] = {};
 	bool Items[static_cast<int32>(EItem::Count)] = {};
-	bool bTower = false, bConcert = false;
+	bool bConcert = false;
 	int32 ConcertsPlayed = 0;
-	float TowerTime = 0.f, ConcertTime = 0.f, BellSwing = 0.f;
+	float ConcertTime = 0.f, BellSwing = 0.f;
 	FVector BeforeConcert = FVector::ZeroVector;
 
 	int32 Step = 0, Sub = 0;

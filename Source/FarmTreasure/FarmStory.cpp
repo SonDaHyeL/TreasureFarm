@@ -13,10 +13,10 @@
 
 namespace
 {
-	const FVector StageAt(1550, 2600, 40), BellAt(1500, 3300, 0), PastureAt(-1400, 1600, 0), PondAt(-2300, -2500, 0);
+	const FVector StageAt(1050, -1000, 240), BellAt(1000, -300, 200), PastureAt(-2350, -3200, 0); // The farmyard is level, 200 high
 	constexpr float ConcertSeconds = 24.f;
-	const FVector PondHomes[] = { FVector(-1950, -2350, 0), FVector(-2000, -2550, 0), FVector(-1900, -2200, 0) };
-	const FVector LambHomes[] = { FVector(-1150, 1450, 0), FVector(-1200, 1750, 0), FVector(-1050, 1850, 0) };
+	const FVector PondHomes[] = { FVector(-2700, 5200, 0), FVector(-1400, 5300, 0), FVector(-2200, 6300, 0) };
+	const FVector LambHomes[] = { FVector(-2100, -2900, 0), FVector(-2600, -3000, 0), FVector(-1900, -3300, 0) };
 }
 
 // ---------------------------------------------------------------- Neighbour
@@ -91,13 +91,34 @@ void AFarmNeighbor::PlaceAt(const FVector& InFeet, float Yaw)
 	SetActorLocationAndRotation(Feet, FRotator(0, Yaw, 0));
 }
 
+void AFarmNeighbor::Knock(const FVector& Speed)
+{
+	// Turns around the belly instead of the feet for as long as it lasts
+	AddActorWorldOffset(FVector(0, 0, Middle()));
+	Body->SetRelativeLocation(FVector(0, 0, -Middle()));
+	Tumble.Start(Speed);
+}
+
 void AFarmNeighbor::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 	Age += DeltaTime;
 	Bubble->SetVisibility(bWantsToTalk, true);
 	Bubble->AddLocalRotation(FRotator(0, 40 * DeltaTime, 0));
-	Body->SetRelativeLocation(FVector(0, 0, Hop));
+	if (Tumble.IsActive())
+	{
+		if (Tumble.Tick(this, Middle(), IsHuman() ? 28.f : Middle() * .55f, DeltaTime))
+		{
+			PlaceAt(OnGround(GetWorld(), GetActorLocation()), HomeYaw);
+			Startle();
+			const TCHAR* Farmer[] = { TEXT("농부: 야! 이 당나귀 녀석, 거기 서!"), TEXT("농부: 아이고 허리야… 오늘만 몇 번째야!"), TEXT("농부: 음악대가 아니라 사고뭉치대구먼!") };
+			const TCHAR* Miller[] = { TEXT("풍차지기: 어이쿠! 바람인 줄 알았더니 당나귀잖아!"), TEXT("풍차지기: 내 허리가 풍차처럼 돌았네그려…") };
+			if (AFarmGameMode* G = GetWorld()->GetAuthGameMode<AFarmGameMode>(); G && IsHuman()) G->Toast(Quest == EQuest::Farmer ? Farmer[FMath::RandRange(0, 2)] : Miller[FMath::RandRange(0, 1)]);
+		}
+		return;
+	}
+	Jump = FMath::Max(0.f, Jump - DeltaTime * 1.2f);
+	Body->SetRelativeLocation(FVector(0, 0, Hop + FMath::Abs(FMath::Sin(Jump * PI * 3)) * 28 * Jump));
 	if (Visual)
 	{
 		Visual->Animate(0.f, 300.f, DeltaTime);
@@ -118,23 +139,24 @@ void AFarmStory::Setup(AFarmGameMode* InGame)
 {
 	Game = InGame;
 	struct FSpot { EQuest Quest; FVector At; float Yaw; };
-	for (const FSpot& S : { FSpot{ EQuest::Farmer, { 1750, -1650, 0 }, 150 }, FSpot{ EQuest::Miller, { -2950, 3300, 0 }, -40 }, FSpot{ EQuest::Sheep, { -950, 1600, 0 }, 0 },
-		FSpot{ EQuest::Cow, { -1750, 950, 0 }, 30 }, FSpot{ EQuest::Duck, { -1650, -2400, 0 }, 40 } })
+	for (const FSpot& S : { FSpot{ EQuest::Farmer, { 1150, 1550, 0 }, 200 }, FSpot{ EQuest::Miller, { 6600, -8600, 0 }, 200 }, FSpot{ EQuest::Sheep, { -2600, -2500, 0 }, 60 },
+		FSpot{ EQuest::Cow, { -3000, -3400, 0 }, 50 }, FSpot{ EQuest::Duck, { -1700, 3850, 0 }, -60 } })
 	{
 		AFarmNeighbor* N = GetWorld()->SpawnActor<AFarmNeighbor>();
-		N->Init(S.Quest, S.At, S.Yaw);
+		N->Init(S.Quest, OnGround(GetWorld(), S.At), S.Yaw);
 		Neighbors.Add(N);
 	}
 	auto Kid = [this](EAnimal Kind, float Size, FVector At)
 	{
+		At = OnGround(GetWorld(), At);
 		AFarmBuddy* B = GetWorld()->SpawnActor<AFarmBuddy>(At, FRotator(0, FMath::FRandRange(0.f, 360.f), 0));
 		B->Size = Size;
 		B->bQuiet = true;
 		B->Init(Kind, At);
 		return B;
 	};
-	for (FVector At : { FVector(4300, -600, 0), FVector(-600, 3700, 0), FVector(-3900, -900, 0) }) Lambs.Add(Kid(EAnimal::Sheep, .55f, At));
-	for (FVector At : { FVector(3040, 1590, 0), FVector(1500, -3400, 0), FVector(-3760, 3620, 0) }) Ducklings.Add(Kid(EAnimal::Duck, .55f, At));
+	for (FVector At : { FVector(100, -9500, 0), FVector(2400, 12400, 0), FVector(-8700, 4000, 0) }) Lambs.Add(Kid(EAnimal::Sheep, .55f, At));
+	for (FVector At : { FVector(3420, 300, 0), FVector(0, 3240, 0), FVector(7980, -8500, 0) }) Ducklings.Add(Kid(EAnimal::Duck, .55f, At));
 
 	// Stage and bell in front of the barn
 	const FLinearColor Wood(.42f, .22f, .08f), Dark(.2f, .09f, .03f), Gold(1.f, .6f, .05f), Red(.6f, .04f, .04f);
@@ -213,13 +235,13 @@ void AFarmStory::Talk(AFarmNeighbor* Who)
 			{ TEXT("오, 내 열쇠! 정말 고맙구나. 헛간 문을 활짝 열어 두마."), TEXT("사실 저 무대, 젊었을 때 내가 아코디언을 켜던 곳이란다."), TEXT("언젠가 저기서 다시 음악이 울리면 좋겠구나.") },
 			{ TEXT("헛간은 언제든 드나들렴. 공연을 열면 꼭 보러 가마!") } },
 		{ TEXT("풍차지기"),
-			{ TEXT("바람이 어찌나 센지, 내 밀짚모자가 휙 날아가 버렸어!"), TEXT("저 급수탑 꼭대기에 걸린 것 같은데, 난 높은 데는 질색이라…") },
-			{ TEXT("모자는 급수탑 꼭대기에 있을 거야. 날개만 있다면 금방인데 말이지.") },
+			{ TEXT("바람이 어찌나 센지, 내 밀짚모자가 휙 날아가 버렸어!"), TEXT("과수원 옆 급수탑 꼭대기에 걸린 것 같은데, 난 높은 데는 질색이라…") },
+			{ TEXT("모자는 과수원 옆 급수탑 꼭대기에 있을 거야. 날개만 있다면 금방인데 말이지.") },
 			{ TEXT("내 모자! 머리가 허전해서 혼났네."), TEXT("이건 비밀인데, 풍차는 바람이 아니라 노래를 들으면 더 잘 돈단다.") },
 			{ TEXT("바람 좋은 날이야. 공연하기 딱 좋겠어.") } },
 		{ TEXT("엄마 양"),
 			{ TEXT("매애… 우리 아기 양 세 마리가 놀러 나가서 돌아오질 않아요."), TEXT("혹시 만나면 말을 걸어 주세요. 졸졸 따라올 거예요.") },
-			{ TEXT("아기 양 세 마리를 목장까지 데려와 주세요. 농장 구석구석을 좋아하는 아이들이에요.") },
+			{ TEXT("아기 양들은 숲속 공터랑 바위 언덕, 사과 과수원을 좋아해요. 찾으면 목장까지 데려와 주세요.") },
 			{ TEXT("다 돌아왔네요! 고마워요, 정말 고마워요."), TEXT("밤마다 아이들에게 자장가를 불러 줘요. 여러분 음악도 들려주고 싶어요.") },
 			{ TEXT("아이들이 벌써 공연 날만 기다려요.") } },
 		{ TEXT("젖소"),
@@ -309,12 +331,6 @@ bool AFarmStory::Interact(AFarmPlayer* P)
 		return true;
 	}
 	if (bConcert) { if (ConcertTime > 6.f && ConcertsPlayed > 0) EndConcert(); return true; }
-	if (bTower)
-	{
-		if (NearBell(P)) BeginConcert(P);
-		else { bTower = false; Game->Toast(TEXT("폴짝! 모두 내려왔어요")); }
-		return true;
-	}
 	if (AFarmNeighbor* N = NeighborNear(P)) { Talk(N); return true; }
 	if (AFarmBuddy* K = KidNear(P))
 	{
@@ -336,36 +352,34 @@ bool AFarmStory::Interact(AFarmPlayer* P)
 FString AFarmStory::Hint(const AFarmPlayer* P) const
 {
 	if (LocksInput()) return bConcert && ConcertTime > 6.f && ConcertsPlayed > 0 ? TEXT("E: 공연 마치기") : TEXT("");
-	if (bTower) return NearBell(P) ? TEXT("E: 종을 울려 공연 시작하기") : TEXT("E: 탑에서 내려오기");
 	if (const AFarmNeighbor* N = NeighborNear(P))
 	{
 		const TCHAR* Names[] = { TEXT("농부"), TEXT("풍차지기"), TEXT("엄마 양"), TEXT("젖소"), TEXT("엄마 오리") };
 		return FString::Printf(TEXT("E: %s에게 말 걸기"), Names[static_cast<int32>(N->Quest)]);
 	}
 	if (const AFarmBuddy* K = KidNear(P)) return K->Kind == EAnimal::Sheep ? TEXT("E: 아기 양에게 말 걸기") : TEXT("E: 찾았다!");
-	if (NearBell(P)) return Game->BandSize() == 4 ? TEXT("E: 동물 탑 쌓기") : TEXT("높이 매달린 커다란 종이 있어요");
+	if (NearBell(P)) return Game->IsTowerComplete() ? TEXT("E: 종을 울려 공연 시작하기") : Game->BandSize() == 4 ? TEXT("E: 동물 탑 쌓기") : TEXT("높이 매달린 커다란 종이 있어요");
 	return FString();
 }
 
 void AFarmStory::StackUp(AFarmPlayer* P)
 {
+	if (Game->IsTowerComplete()) { BeginConcert(P); return; }
 	const FVector Feet = P->GetFeet();
 	if (P->GetKind() != EAnimal::Donkey)
 	{
 		if (!Game->SwitchTo(P, EAnimal::Donkey)) return;
 		P->SetActorLocation(Feet + FVector(0, 0, GetAnimalSpec(EAnimal::Donkey).HalfHeight + 2));
 	}
-	bTower = true;
-	TowerTime = 0.f;
-	Game->Sound(EFarmSound::Join);
-	Game->Toast(TEXT("영차! 당나귀, 개, 고양이, 수탉 탑 완성!"));
+	Game->Toast(TEXT("영차! 다들 올라타!"));
 }
 
 void AFarmStory::BeginConcert(AFarmPlayer* P)
 {
-	bTower = false;
 	bConcert = true;
+	for (AFarmBuddy* B : Game->GetBuddies()) B->GetOff();
 	ConcertTime = 0.f;
+	for (AFarmNeighbor* N : Neighbors) N->Tumble = FTumble();
 	BellSwing = 1.f;
 	BeforeConcert = P->GetFeet();
 	Game->Sound(EFarmSound::Bell);
@@ -376,17 +390,17 @@ void AFarmStory::BeginConcert(AFarmPlayer* P)
 	const float Seats[] = { -470, 390, -260, 570, 10 };
 	for (AFarmNeighbor* N : Neighbors)
 	{
-		if (State(N->Quest) == EAsk::Done) N->PlaceAt(FVector(1150, StageAt.Y + Seats[static_cast<int32>(N->Quest)], 0), 0);
+		if (State(N->Quest) == EAsk::Done) N->PlaceAt(OnGround(GetWorld(), FVector(StageAt.X - 400, StageAt.Y + Seats[static_cast<int32>(N->Quest)], 0)), 0);
 	}
 	ConcertCamera = GetWorld()->SpawnActor<ACameraActor>();
 	ConcertCamera->GetCameraComponent()->bConstrainAspectRatio = false;
 	ConcertCamera->GetCameraComponent()->SetFieldOfView(70);
-	ConcertCamera->SetActorLocationAndRotation(FVector(250, StageAt.Y, 400), FRotator(-11, 0, 0));
+	ConcertCamera->SetActorLocationAndRotation(StageAt + FVector(-1300, 0, 360), FRotator(-11, 0, 0));
 	if (APlayerController* PC = Cast<APlayerController>(P->GetController())) PC->SetViewTargetWithBlend(ConcertCamera, 1.2f);
 	FRandomStream Rand(11);
 	for (int32 i = 0; i < 90; ++i)
 	{
-		Confetti.Add(AddShape(this, RootComponent, TEXT("Cube"), FVector(Rand.FRandRange(900, 1800), StageAt.Y + Rand.FRandRange(-650, 650), Rand.FRandRange(500, 1600)),
+		Confetti.Add(AddShape(this, RootComponent, TEXT("Cube"), StageAt + FVector(Rand.FRandRange(-650, 250), Rand.FRandRange(-650, 650), Rand.FRandRange(460, 1560)),
 			FVector(9, 6, 1), FLinearColor::MakeFromHSV8(Rand.RandRange(0, 255), 210, 255), FRotator(Rand.FRandRange(0, 360), Rand.FRandRange(0, 360), 0)));
 	}
 	const int32 N = Helped();
@@ -436,7 +450,7 @@ void AFarmStory::Tick(float DeltaTime)
 			Game->Sound(EFarmSound::Chime);
 			if (Fulfilled(EQuest::Sheep)) for (AFarmNeighbor* N : Neighbors) if (N->Quest == EQuest::Sheep) N->bWantsToTalk = true;
 		}
-		if (L->bGoingHome) L->FollowTo(LambHomes[i], DeltaTime);
+		if (L->bGoingHome) L->FollowTo(OnGround(GetWorld(), LambHomes[i]), DeltaTime);
 	}
 	for (int32 i = 0; i < Ducklings.Num(); ++i)
 	{
@@ -446,20 +460,7 @@ void AFarmStory::Tick(float DeltaTime)
 			D->bHome = true;
 			if (Fulfilled(EQuest::Duck)) for (AFarmNeighbor* N : Neighbors) if (N->Quest == EQuest::Duck) N->bWantsToTalk = true;
 		}
-		if (D->bGoingHome) D->FollowTo(PondHomes[i], DeltaTime);
-	}
-
-	if (bTower)
-	{
-		TowerTime += DeltaTime;
-		const float Shoulders[] = { 100.f, 158.f, 186.f }; // Where the dog, the cat and the rooster stand
-		for (AFarmBuddy* B : Game->GetBuddies())
-		{
-			const int32 i = B->Kind == EAnimal::Dog ? 0 : B->Kind == EAnimal::Cat ? 1 : 2;
-			const float A = FMath::Clamp((TowerTime - i * .25f) * 2.5f, 0.f, 1.f);
-			const FVector Goal = P->GetFeet() + FVector(0, 0, Shoulders[i] + FMath::Sin(TowerTime * 3 + i) * 1.5f) - P->GetActorForwardVector() * 8;
-			B->PlaceAt(FMath::Lerp(B->GetFeet(), Goal, A) + FVector(0, 0, A < 1 ? FMath::Sin(A * PI) * 12 : 0), P->GetActorRotation());
-		}
+		if (D->bGoingHome) D->FollowTo(OnGround(GetWorld(), PondHomes[i], true), DeltaTime);
 	}
 
 	if (bConcert)
@@ -479,9 +480,9 @@ void AFarmStory::Tick(float DeltaTime)
 		{
 			C->AddRelativeLocation(FVector(0, FMath::Sin(ConcertTime * 2 + C->GetRelativeLocation().X) * 40 * DeltaTime, -130 * DeltaTime));
 			C->AddLocalRotation(FRotator(160 * DeltaTime, 90 * DeltaTime, 0));
-			if (C->GetRelativeLocation().Z < 5) C->AddRelativeLocation(FVector(0, 0, 1100));
+			if (C->GetRelativeLocation().Z < StageAt.Z - 35) C->AddRelativeLocation(FVector(0, 0, 1100));
 		}
-		if (ConcertCamera) ConcertCamera->SetActorLocation(FVector(250 + ConcertTime * 9, StageAt.Y + FMath::Sin(ConcertTime * .25f) * 130, 400 - ConcertTime * 3));
+		if (ConcertCamera) ConcertCamera->SetActorLocation(StageAt + FVector(-1300 + ConcertTime * 9, FMath::Sin(ConcertTime * .25f) * 130, 360 - ConcertTime * 3));
 		if (ConcertTime > ConcertSeconds) EndConcert();
 	}
 }
@@ -497,7 +498,7 @@ void AFarmStory::TickTest(float DeltaTime)
 	auto NextSub = [&] { ++Sub; StepTime = 0; };
 	auto Check = [&](bool bOk, const FString& What) { Game->Check(bOk, What); };
 	auto Shot = [](const TCHAR* Name) { FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / TEXT("SelfTest") / Name, true, false); };
-	auto Put = [&](EAnimal K, FVector Feet) { P->GetCharacterMovement()->StopMovementImmediately(); return P->Become(K, Feet + FVector(0, 0, 3)); };
+	auto Put = [&](EAnimal K, FVector Feet) { P->GetCharacterMovement()->StopMovementImmediately(); return P->Become(K, OnGround(GetWorld(), Feet) + FVector(0, 0, 12)); };
 	auto Walk = [&](const FVector& To) { P->AddMovementInput((To - P->GetActorLocation()).GetSafeNormal2D()); };
 	auto Hear = [&] { int32 N = 0; while (IsTalking() && N < 20) { P->UseAbility(); ++N; } return N; };
 	auto Who = [&](EQuest Q) { return Neighbors[static_cast<int32>(Q)].Get(); };
@@ -507,7 +508,7 @@ void AFarmStory::TickTest(float DeltaTime)
 	switch (Step)
 	{
 	case 0:
-		if (StepTime < 4) break;
+		if (StepTime < 4 || (!Game->GetMusic()->Synth->bReady && StepTime < 20)) break;
 		Shot(TEXT("s1_farm.png"));
 		{
 			const FFarmSynth& S = *Game->GetMusic()->Synth;
@@ -523,7 +524,7 @@ void AFarmStory::TickTest(float DeltaTime)
 		}
 		Check(!Game->IsBarnOpen(), TEXT("barn starts locked"));
 		Check(Game->CountProps() > 900, FString::Printf(TEXT("%d pack props placed, %.0f fps"), Game->CountProps(), 1.f / FMath::Max(.001f, FApp::GetDeltaTime())));
-		Check(Game->HasSkyAndWater(), TEXT("painted sky and pond water are in use"));
+		Check(Game->CountMissing() == 0, FString::Printf(TEXT("%d meshes missing from the map"), Game->CountMissing()));
 		Next();
 		break;
 	case 1: // Everyone asks for something
@@ -567,7 +568,7 @@ void AFarmStory::TickTest(float DeltaTime)
 	{
 		if (Has(EItem::Hat)) { Check(true, TEXT("rooster fetches the hat")); Next(); break; }
 		const FVector Goal = Game->FindItem(EItem::Hat)->GetActorLocation();
-		if (bFirst) Put(EAnimal::Rooster, Goal * FVector(1, 1, 0) + FVector(-480, 0, 0));
+		if (bFirst) Put(EAnimal::Rooster, Goal * FVector(1, 1, 0) + FVector(-560, 0, 0));
 		else if (StepTime > .5f)
 		{
 			if (P->GetVelocity().Z < 40 && P->GetActorLocation().Z < Goal.Z + 90) P->JumpOrFlap();
@@ -577,14 +578,14 @@ void AFarmStory::TickTest(float DeltaTime)
 		break;
 	}
 	case 6: // Collect the lambs
-		if (Sub == 3) { Check(FollowingKids().Num() == 3, TEXT("three lambs follow")); Put(EAnimal::Donkey, FVector(500, 1600, 0)); Next(); break; }
+		if (Sub == 3) { Check(FollowingKids().Num() == 3, TEXT("three lambs follow")); Put(EAnimal::Donkey, FVector(-2330, -900, 0)); Next(); break; }
 		Put(EAnimal::Donkey, Lambs[Sub]->GetFeet() + FVector(-160, 0, 0));
 		P->UseAbility();
 		Hear();
 		NextSub();
 		break;
 	case 7: // Lead them through the gate
-		Walk(FVector(-2100, 1600, 0));
+		Walk(FVector(-2330, -3900, 0));
 		if (StepTime > 4.3f && Sub == 0) { Shot(TEXT("s3_lambs.png")); Sub = 1; }
 		if (Fulfilled(EQuest::Sheep)) { Check(true, FString::Printf(TEXT("lambs home after %.1f s"), StepTime)); Next(); }
 		else if (StepTime > 14) { Check(false, TEXT("lambs did not get home")); Next(); }
@@ -596,8 +597,8 @@ void AFarmStory::TickTest(float DeltaTime)
 		if (Sub == 0)
 		{
 			Check(Fulfilled(EQuest::Duck), TEXT("all ducklings found"));
-			Put(EAnimal::Donkey, FVector(-1550, -2700, 0));
-			P->GetController()->SetControlRotation(FRotator(-18, 180, 0));
+			Put(EAnimal::Donkey, FVector(-2300, 3700, 0));
+			P->GetController()->SetControlRotation(FRotator(-18, 80, 0));
 			Sub = 1;
 		}
 		if (StepTime < 2) break;
@@ -614,11 +615,12 @@ void AFarmStory::TickTest(float DeltaTime)
 		NextSub();
 		break;
 	case 10: // Tower
-		if (bFirst) { Put(EAnimal::Donkey, BellAt + FVector(-170, 0, 0)); P->GetController()->SetControlRotation(FRotator(-12, 40, 0)); P->UseAbility(); Check(bTower, TEXT("tower forms at the bell")); }
+		if (bFirst) { Put(EAnimal::Donkey, BellAt + FVector(-170, 0, 0)); P->GetController()->SetControlRotation(FRotator(-12, 40, 0)); }
 		if (StepTime < 2.5f) break;
 		{
 			float Heights[3] = {};
-			for (AFarmBuddy* B : Game->GetBuddies()) Heights[B->Kind == EAnimal::Dog ? 0 : B->Kind == EAnimal::Cat ? 1 : 2] = B->GetFeet().Z;
+			for (AFarmBuddy* B : Game->GetBuddies()) Heights[B->Kind == EAnimal::Dog ? 0 : B->Kind == EAnimal::Cat ? 1 : 2] = B->GetFeet().Z - 200; // Above the yard
+			Check(Game->IsTowerComplete(), TEXT("tower forms at the bell"));
 			Check(Heights[0] > 90 && Heights[1] > Heights[0] + 40 && Heights[2] > Heights[1] + 15, TEXT("dog, cat and rooster stand on each other"));
 		}
 		Shot(TEXT("s4_tower.png"));

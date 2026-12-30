@@ -2,6 +2,7 @@
 #include "CoreMinimal.h"
 #include "FarmAnimals.h"
 #include "FarmMusic.h"
+#include "FarmChaos.h"
 #include "FarmStory.h"
 #include "GameFramework/GameModeBase.h"
 #include "FarmGame.generated.h"
@@ -32,7 +33,17 @@ private:
 	float Age = 0.f, Lift = 0.f;
 };
 
-/** Builds the whole farm from code, so the project needs no map of its own. */
+/** Many copies of one mesh: trees, rocks, grass. Placed by Tools/build_map.py, each copy can still be moved in the editor. */
+UCLASS()
+class AFarmScatter : public AActor
+{
+	GENERATED_BODY()
+public:
+	AFarmScatter();
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = Farm) TObjectPtr<class UHierarchicalInstancedStaticMeshComponent> Instances;
+};
+
+/** Brings the map to life: windmill, barn door and the animals that live here. */
 UCLASS()
 class AFarmWorld : public AActor
 {
@@ -43,17 +54,11 @@ public:
 	void Build();
 	void OpenBarn();
 	bool bBarnOpen = false;
-	int32 PropCount = 0;
-	bool bPaintedSky = false, bRealWater = false;
+	int32 PropCount = 0, MissingMeshes = 0;
 
 private:
-	void Fence(FVector2D From, FVector2D To);
-	void Tree(FVector2D At, float Size, const TCHAR* Name);
-	bool Prop(const FString& Name, FVector At, float Yaw = 0.f, FVector Scale = FVector::OneVector);
-	/** Fills a box with straw bales. */
-	void Bales(FVector Center, FVector Size, float Yaw = 0.f);
-	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> BarnDoor;
-	UPROPERTY() TObjectPtr<USceneComponent> Blades;
+	UPROPERTY() TArray<TObjectPtr<AActor>> BarnDoor;
+	UPROPERTY() TObjectPtr<AActor> Blades;
 };
 
 UCLASS()
@@ -68,14 +73,18 @@ public:
 
 	void Toast(const FString& Text);
 	void UseAbility(AFarmPlayer* Player);
-	void Sound(EFarmSound S) { Music->Play(S); }
+	void Sound(EFarmSound S);
+	/** A short interface sound, such as soft_pop or wood_click. */
+	void Click(const TCHAR* Name);
 	UFarmMusic* GetMusic() const { return Music; }
 	const TArray<TObjectPtr<AFarmBuddy>>& GetBuddies() const { return Buddies; }
 	int32 BandSize() const;
+	/** All four on top of each other. */
+	bool IsTowerComplete() const;
 	bool LocksInput() const { return Story && Story->LocksInput(); }
 	void OpenBarn() { Farm->OpenBarn(); }
 	int32 CountProps() const { return Farm->PropCount; }
-	bool HasSkyAndWater() const { return Farm->bPaintedSky && Farm->bRealWater; }
+	int32 CountMissing() const { return Farm->MissingMeshes; }
 	bool IsBarnOpen() const { return Farm->bBarnOpen; }
 	AFarmTreasure* FindItem(EItem Item) const;
 	void AskToQuit();
@@ -95,12 +104,17 @@ private:
 	AFarmBuddy* BuddyInView(const AFarmPlayer* Player) const;
 	void LeadBand(AFarmPlayer* Player, float DeltaTime);
 	void TickSelfTest(float DeltaTime);
+	void TickWalkTest();
+	void TickRamTest();
+	void TickHopTest();
 
 	UPROPERTY() TObjectPtr<AFarmWorld> Farm;
 	UPROPERTY() TObjectPtr<AFarmStory> Story;
+	UPROPERTY() TObjectPtr<AFarmChaos> Chaos;
 	UPROPERTY() TObjectPtr<UFarmMusic> Music;
 	UPROPERTY() TArray<TObjectPtr<AFarmTreasure>> Treasures;
 	UPROPERTY() TArray<TObjectPtr<AFarmBuddy>> Buddies;
+	FVector2D Lean = FVector2D::ZeroVector, LeanSpeed = FVector2D::ZeroVector, LastPace = FVector2D::ZeroVector; // How the tower sways
 	TArray<FVector> Trail; // Where the player has walked, newest last
 	TSharedPtr<class SWidget> Hud;
 	FString ToastText;
@@ -108,8 +122,9 @@ private:
 	int32 Total = 0, Found = 0;
 
 	// Self test (-FarmSelfTest)
-	FString SelfTest; // "band" or "story"
+	FString SelfTest; // "band", "jump", "hop", "ram", "story" or "walk"
 	int32 Step = 0, Failures = 0;
-	float StepTime = 0.f;
+	float StepTime = 0.f, Top = 0.f, Pace = 0.f;
 	FVector Mark = FVector::ZeroVector;
+	TWeakObjectPtr<AActor> Target;
 };

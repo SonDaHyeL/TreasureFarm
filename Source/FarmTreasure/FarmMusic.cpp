@@ -144,7 +144,8 @@ void FFarmSynth::Mix(TArrayView<int16> Out)
 
 void UFarmMusic::Start(UWorld* World)
 {
-	Async(EAsyncExecution::ThreadPool, [S = Synth] { S->Compose(); });
+	// A thread of its own: the pool can be busy for half a minute preparing a changed map
+	Async(EAsyncExecution::Thread, [S = Synth] { S->Compose(); });
 	Wave = NewObject<USoundWaveProcedural>(this);
 	Wave->SetSampleRate(FFarmSynth::Rate);
 	Wave->NumChannels = 1;

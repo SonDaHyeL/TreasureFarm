@@ -32,3 +32,6 @@ Build/
 # OS files
 Thumbs.db
 desktop.ini
+
+# Python cache
+__pycache__/

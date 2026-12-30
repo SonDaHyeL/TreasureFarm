@@ -1,4 +1,9 @@
 ﻿#include "FarmAnimals.h"
+#include "EngineUtils.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/Paths.h"
+#include "Sound/SoundAttenuation.h"
+#include "UObject/StrongObjectPtr.h"
 #include "FarmGame.h"
 #include "Animation/AnimSequence.h"
 #include "Camera/CameraComponent.h"
@@ -11,12 +16,26 @@
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Misc/App.h"
 #include "Misc/PackageName.h"
+#if PLATFORM_WINDOWS
+#include "Windows/WindowsHWrapper.h"
+#endif
+
+/** Space as the keyboard reports it: one frame earlier than the game, and also when an IME takes Shift+Space. */
+static bool IsSpaceHeldOnKeyboard()
+{
+#if PLATFORM_WINDOWS
+	return FApp::HasFocus() && (::GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
+#else
+	return false;
+#endif
+}
 
 const FAnimalSpec& GetAnimalSpec(EAnimal Kind)
 {
 	static const FAnimalSpec Specs[] = {
-		{ TEXT("Donkey_01"), TEXT("당나귀"), TEXT("E: 뒷발차기로 나무 상자 부수기"), 45, 73, 380, 900, 560, FLinearColor(.3f,.27f,.25f), FLinearColor(.75f,.7f,.62f) },
+		{ TEXT("Donkey_01"), TEXT("당나귀"), TEXT("Shift로 달려가 들이받기   E: 다 같이 소리치기"), 45, 73, 380, 900, 560, FLinearColor(.3f,.27f,.25f), FLinearColor(.75f,.7f,.62f) },
 		{ TEXT("Dog_03"), TEXT("개"), TEXT("E: 흙더미 파기, 킁킁 보물 냄새 맡기"), 30, 42, 330, 700, 480, FLinearColor(.55f,.27f,.09f), FLinearColor(.95f,.85f,.7f) },
 		{ TEXT("Cat_04"), TEXT("고양이"), TEXT("E: 나무를 타고 올라 걸린 보물 떨어뜨리기"), 18, 20, 300, 680, 620, FLinearColor(.95f,.42f,.08f), FLinearColor(.98f,.88f,.75f) },
 		{ TEXT("Chicken_03"), TEXT("수탉"), TEXT("공중에서 Space 연타: 날갯짓   E: 꼬끼오! 동물 부르기"), 20, 26, 260, 500, 450, FLinearColor(.6f,.16f,.03f), FLinearColor(.9f,.05f,.03f) },
@@ -46,6 +65,51 @@ UStaticMeshComponent* AddShape(AActor* Owner, USceneComponent* Parent, const TCH
 		C->SetMaterial(0, M);
 	}
 	return C;
+}
+
+FVector OnGround(const UWorld* World, FVector At, bool bFloats)
+{
+	static TWeakObjectPtr<const UWorld> Known;
+	static TArray<TWeakObjectPtr<UPrimitiveComponent>> Land;
+	if (Known != World)
+	{
+		Known = World;
+		Land.Reset();
+		for (TActorIterator<AActor> It(World); It; ++It) if (It->ActorHasTag(TEXT("Ground"))) Land.Add(Cast<UPrimitiveComponent>(It->GetRootComponent()));
+	}
+	At.Z = 0;
+	const FVector2D Spot(At.X + .37, At.Y + .37); // The land is made of tiles, and a trace exactly on a seam can miss both
+	for (const TWeakObjectPtr<UPrimitiveComponent>& L : Land)
+	{
+		FHitResult Hit;
+		if (L.IsValid() && L->Bounds.GetBox().IsInsideXY(FVector(Spot, 0)) && L->LineTraceComponent(Hit, FVector(Spot, 30000), FVector(Spot, -5000), FCollisionQueryParams(NAME_None, true)))
+		{
+			At.Z = Hit.ImpactPoint.Z;
+			break;
+		}
+	}
+	// The pond, as laid out in Tools/farm_land.py
+	if (bFloats && FVector2D((At.X + 2000) / 2200, (At.Y - 5600) / 1700).Size() < 1) At.Z = FMath::Max(At.Z, 78.);
+	return At;
+}
+
+void Call(UWorld* World, EAnimal Kind, const FVector& At, float Volume, float Pitch)
+{
+	static const TCHAR* Names[] = { TEXT("Horse/Animal_Horse_0"), TEXT("Dog/Animal_Dog_"), TEXT("Cat/Animal_Cat_Miaw_0"), TEXT("Chicken/Animal_Chicken_Roster_0"),
+		TEXT("Cow/Animal_Cow_Moo_0"), TEXT("Sheep/Animal_Sheep_0"), TEXT("Duck/Animal_Duck_0"), TEXT("Chicken/Animal_Chicken_0") };
+	const FString Stem = Names[static_cast<int32>(Kind)];
+	const FString Name = (Kind == EAnimal::Dog ? Stem + (FMath::RandBool() ? TEXT("Close") : TEXT("Shepherd")) : Stem + FString::FromInt(Kind == EAnimal::Cow ? 3 + FMath::RandRange(0, 2) : Kind == EAnimal::Hen ? (FMath::RandBool() ? 3 : 6) : FMath::RandRange(1, 3))) + TEXT("_Wav"); // The other hen recordings are long, more a background than a call
+	const FString Package = TEXT("/Game/Anima_Sfx_Pack/WAV/") + Name;
+	USoundBase* Sound = FPackageName::DoesPackageExist(Package) ? LoadObject<USoundBase>(nullptr, *(Package + TEXT(".") + FPaths::GetBaseFilename(Package))) : nullptr;
+	if (!Sound) { UE_LOG(LogTemp, Warning, TEXT("No animal sound %s"), *Package); return; }
+	static TStrongObjectPtr<USoundAttenuation> Fade;
+	if (!Fade.IsValid())
+	{
+		Fade.Reset(NewObject<USoundAttenuation>());
+		Fade->Attenuation.AttenuationShapeExtents = FVector(500);
+		Fade->Attenuation.FalloffDistance = 3000;
+	}
+	UGameplayStatics::PlaySoundAtLocation(World, Sound, At, FRotator::ZeroRotator, Volume, Pitch * FMath::FRandRange(.95f, 1.05f), 0, Fade.Get());
 }
 
 UStaticMeshComponent* AddProp(AActor* Owner, USceneComponent* Parent, const FString& Name, FVector Location, FRotator Rotation, FVector Scale)
@@ -186,6 +250,44 @@ void UAnimalVisual::Animate(float Speed, float RunSpeed, float DeltaTime)
 	SetRelativeLocation(FVector(0, 0, Floor + FMath::Abs(FMath::Sin(Phase)) * 5.f * Move));
 }
 
+// ---------------------------------------------------------------- Tumble
+
+void FTumble::Start(const FVector& InSpeed)
+{
+	Speed = InSpeed;
+	Spin = FMath::FRandRange(420.f, 700.f) * (FMath::RandBool() ? 1 : -1);
+	bAir = true;
+	Down = 0.f;
+}
+
+bool FTumble::Tick(AActor* Who, float Half, float Flat, float DeltaTime, bool bFloats)
+{
+	if (!IsActive()) return false;
+	FVector At = Who->GetActorLocation();
+	FRotator Turn = Who->GetActorRotation();
+	if (bAir)
+	{
+		Speed.Z -= 1400.f * DeltaTime;
+		At += Speed * DeltaTime;
+		Turn.Roll += Spin * DeltaTime;
+		const float Floor = OnGround(Who->GetWorld(), At, bFloats).Z + Flat;
+		if (At.Z < Floor && Speed.Z < 0)
+		{
+			At.Z = Floor;
+			if (Speed.Z < -350.f) Speed *= FVector(.55f, .55f, -.35f);
+			else { bAir = false; Down = FMath::FRandRange(.6f, 1.1f); Turn = FRotator(0, Turn.Yaw, 90); }
+		}
+	}
+	else if ((Down -= DeltaTime) <= 0)
+	{
+		Down = 0;
+		At.Z += Half - Flat;
+		Turn = FRotator(0, Turn.Yaw, 0);
+	}
+	Who->SetActorLocationAndRotation(At, Turn);
+	return !IsActive();
+}
+
 // ---------------------------------------------------------------- Player
 
 AFarmPlayer::AFarmPlayer()
@@ -195,6 +297,10 @@ AFarmPlayer::AFarmPlayer()
 	GetCharacterMovement()->bOrientRotationToMovement = true;
 	GetCharacterMovement()->RotationRate = FRotator(0, 600, 0);
 	GetCharacterMovement()->AirControl = .7f;
+	// Walking into loose things nudges them, whatever they weigh. Ramming is in FarmChaos.cpp
+	GetCharacterMovement()->bPushForceScaledToMass = true;
+	GetCharacterMovement()->PushForceFactor = 2500.f;
+	GetCharacterMovement()->InitialPushForceFactor = 0.f;
 	Arm = CreateDefaultSubobject<USpringArmComponent>(TEXT("Arm"));
 	Arm->SetupAttachment(RootComponent);
 	Arm->bUsePawnControlRotation = true;
@@ -225,7 +331,7 @@ bool AFarmPlayer::Become(EAnimal Kind, const FVector& Feet)
 	FCollisionQueryParams Query;
 	Query.AddIgnoredActor(this);
 	// Do not grow into a wall or a roof.
-	if (Kind != Current && GetWorld()->OverlapBlockingTestByChannel(NewLocation, FQuat::Identity, ECC_Pawn,
+	if (Kind != Current && GetWorld()->OverlapAnyTestByObjectType(NewLocation, FQuat::Identity, FCollisionObjectQueryParams(FCollisionObjectQueryParams::AllStaticObjects), // Loose things just get pushed aside
 		FCollisionShape::MakeCapsule(S.Radius * .95f, S.HalfHeight * .98f), Query)) return false;
 
 	Current = Kind;
@@ -239,6 +345,13 @@ bool AFarmPlayer::Become(EAnimal Kind, const FVector& Feet)
 	Arm->SetRelativeLocation(FVector(0, 0, S.HalfHeight * .8f));
 	Visual->Setup(Kind);
 	return true;
+}
+
+void AFarmPlayer::Stun(float Seconds, const FVector& Push)
+{
+	StunLeft = Seconds;
+	GetCharacterMovement()->StopMovementImmediately();
+	LaunchCharacter(Push, true, true);
 }
 
 void AFarmPlayer::JumpOrFlap()
@@ -269,20 +382,43 @@ void AFarmPlayer::ReadInput(float DeltaTime)
 	R.Pitch = FMath::Clamp(FRotator::NormalizeAxis(R.Pitch) + MY * 2.2f, -65.f, 20.f);
 	PC->SetControlRotation(R);
 
+	const bool bSpace = PC->IsInputKeyDown(EKeys::SpaceBar) || IsSpaceHeldOnKeyboard();
+	const bool bJump = bSpace && !bSpaceHeld, bLetGo = !bSpace && bSpaceHeld;
+	bSpaceHeld = bSpace;
+	// Kept in the log: shows what the keyboard really reported when a jump goes missing
+	if (bJump) UE_LOG(LogTemp, Display, TEXT("KEYS space (game %d, windows %d) shift %d w %d ground %d speed %.0f"), PC->IsInputKeyDown(EKeys::SpaceBar), IsSpaceHeldOnKeyboard(), PC->IsInputKeyDown(EKeys::LeftShift), PC->IsInputKeyDown(EKeys::W), GetCharacterMovement()->IsMovingOnGround(), GetVelocity().Size2D());
 	if (Game && Game->LocksInput())
 	{
 		if (PC->WasInputKeyJustPressed(EKeys::E)) UseAbility();
 		return;
 	}
+	if ((StunLeft -= DeltaTime) > 0) return;
 	auto Down = [PC](FKey A, FKey B) { return PC->IsInputKeyDown(A) || PC->IsInputKeyDown(B) ? 1.f : 0.f; };
 	const FRotationMatrix Yaw(FRotator(0, R.Yaw, 0));
 	AddMovementInput(Yaw.GetUnitAxis(EAxis::X), Down(EKeys::W, EKeys::Up) - Down(EKeys::S, EKeys::Down));
 	AddMovementInput(Yaw.GetUnitAxis(EAxis::Y), Down(EKeys::D, EKeys::Right) - Down(EKeys::A, EKeys::Left));
 
 	const FAnimalSpec& S = GetAnimalSpec(Current);
-	GetCharacterMovement()->MaxWalkSpeed = PC->IsInputKeyDown(EKeys::LeftShift) ? S.Run : S.Walk;
-	if (PC->WasInputKeyJustPressed(EKeys::SpaceBar)) JumpOrFlap();
-	if (PC->WasInputKeyJustReleased(EKeys::SpaceBar)) StopJumping();
+	// W twice and hold: runs until W is let go. Some keyboards cannot send Shift, W and Space together
+	SinceForward += DeltaTime;
+	if (PC->WasInputKeyJustPressed(EKeys::W) || PC->WasInputKeyJustPressed(EKeys::Up)) { bDash = SinceForward < .3f; SinceForward = 0; }
+	if (Down(EKeys::W, EKeys::Up) == 0) bDash = false;
+	GetCharacterMovement()->MaxWalkSpeed = bDash || Down(EKeys::LeftShift, EKeys::RightShift) > 0 || PC->IsInputKeyDown(EKeys::RightMouseButton) || bAlwaysRun ? S.Run : S.Walk;
+	// A press just before landing, or just after a bump threw the animal off the ground, still counts
+	OffGround = GetCharacterMovement()->IsMovingOnGround() ? 0.f : OffGround + DeltaTime;
+	if (SinceJump < .1f && SinceJump + DeltaTime >= .1f) UE_LOG(LogTemp, Display, TEXT("KEYS jumped, rising %.0f cm/s at %.0f"), GetVelocity().Z, GetVelocity().Size2D());
+	SinceJump += DeltaTime;
+	if (bJump) JumpWanted = .25f;
+	if (JumpWanted > 0)
+	{
+		const bool bGround = OffGround == 0, bJustLeft = OffGround < .25f && SinceJump > .5f;
+		if (bGround) Jump();
+		else if (bJustLeft) LaunchCharacter(FVector(0, 0, S.JumpZ), false, true);
+		else if (bJump && Current == EAnimal::Rooster) JumpOrFlap();
+		if (bGround || bJustLeft) SinceJump = 0;
+		JumpWanted = bGround || bJustLeft || Current == EAnimal::Rooster ? 0.f : JumpWanted - DeltaTime;
+	}
+	if (bLetGo) StopJumping();
 	if (PC->WasInputKeyJustPressed(EKeys::E)) UseAbility();
 	const FKey Keys[] = { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four };
 	for (int32 i = 0; i < 4; ++i)
@@ -296,6 +432,9 @@ void AFarmPlayer::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 	ReadInput(DeltaTime);
+	const float Half = GetAnimalSpec(Current).HalfHeight;
+	Arm->TargetArmLength = FMath::FInterpTo(Arm->TargetArmLength, 260.f + Half * 3.2f + Riders * 55.f, DeltaTime, 4.f);
+	Arm->SetRelativeLocation(FVector(0, 0, FMath::FInterpTo(Arm->GetRelativeLocation().Z, Half * .8f + Riders * 22.f, DeltaTime, 4.f)));
 	UCharacterMovementComponent* M = GetCharacterMovement();
 	if (M->IsMovingOnGround()) FlapsLeft = MaxFlaps;
 	// The rooster drifts down gently.
@@ -303,7 +442,7 @@ void AFarmPlayer::Tick(float DeltaTime)
 	// The pack has no flying clip; its run cycle reads well as frantic flapping.
 	const bool bFlapping = Current == EAnimal::Rooster && M->IsFalling();
 	Visual->Animate(bFlapping ? GetAnimalSpec(Current).Run : GetVelocity().Size2D(), GetAnimalSpec(Current).Run, DeltaTime);
-	if (GetActorLocation().Z < -1500.f) TeleportTo(FVector(0, 0, 200), FRotator::ZeroRotator);
+	if (GetActorLocation().Z < -1500.f) TeleportTo(OnGround(GetWorld(), FVector::ZeroVector) + FVector(0, 0, 100), FRotator::ZeroRotator);
 }
 
 // ---------------------------------------------------------------- Critter
@@ -316,10 +455,11 @@ AFarmCritter::AFarmCritter()
 	Visual->SetupAttachment(RootComponent);
 }
 
-void AFarmCritter::Init(EAnimal Kind, float InRoam)
+void AFarmCritter::Init(EAnimal InKind, float InRoam)
 {
-	Home = Goal = GetActorLocation();
-	Home.Z = Goal.Z += GetAnimalSpec(Kind).HalfHeight;
+	Kind = InKind;
+	Quiet = FMath::FRandRange(4.f, 40.f);
+	Home = Goal = OnGround(GetWorld(), GetActorLocation(), Kind == EAnimal::Duck) + FVector(0, 0, GetAnimalSpec(Kind).HalfHeight);
 	SetActorLocation(Home);
 	Roam = InRoam;
 	Speed = GetAnimalSpec(Kind).Walk;
@@ -327,9 +467,26 @@ void AFarmCritter::Init(EAnimal Kind, float InRoam)
 	Visual->Setup(Kind);
 }
 
+void AFarmCritter::Flee(const FVector& From)
+{
+	const FVector Away = (GetActorLocation() - From).GetSafeNormal2D();
+	Goal = GetActorLocation() + Away * FMath::FRandRange(500.f, 900.f);
+	Wait = 0.f;
+	Panic = 3.f;
+}
+
 void AFarmCritter::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
+	if (Tumble.IsActive())
+	{
+		const FVector Before = GetActorLocation();
+		if (Tumble.Tick(this, GetAnimalSpec(Kind).HalfHeight, GetAnimalSpec(Kind).HalfHeight * .55f, DeltaTime, Kind == EAnimal::Duck)) Flee(Before - GetActorForwardVector() * 100);
+		Visual->Animate(300.f, 300.f, DeltaTime);
+		return;
+	}
+	Panic -= DeltaTime;
+	const float Hurry = Panic > 0 ? 4.f : 1.f;
 	const FVector To = Goal - GetActorLocation();
 	float Moving = 0.f;
 	if (Wait > 0.f) Wait -= DeltaTime;
@@ -341,9 +498,22 @@ void AFarmCritter::Tick(float DeltaTime)
 	}
 	else
 	{
-		Moving = Speed;
-		SetActorLocation(GetActorLocation() + To.GetSafeNormal2D() * Speed * DeltaTime);
-		SetActorRotation(FMath::RInterpTo(GetActorRotation(), To.Rotation(), DeltaTime, 4.f));
+		Moving = Speed * Hurry;
+		const FVector Next = OnGround(GetWorld(), GetActorLocation() + To.GetSafeNormal2D() * Speed * Hurry * DeltaTime, Kind == EAnimal::Duck);
+		SetActorLocation(Next + FVector(0, 0, GetAnimalSpec(Kind).HalfHeight));
+		SetActorRotation(FMath::RInterpTo(GetActorRotation(), FRotator(0, To.Rotation().Yaw, 0), DeltaTime, 4.f));
+	}
+	if ((Quiet -= DeltaTime) < 0)
+	{
+		static double LastCall = 0; // One voice at a time, never a choir
+		const double Now = FPlatformTime::Seconds();
+		const bool bMyTurn = Now - LastCall > 6;
+		Quiet = bMyTurn ? FMath::FRandRange(40.f, 100.f) : FMath::FRandRange(6.f, 20.f);
+		if (bMyTurn)
+		{
+			LastCall = Now;
+			Call(GetWorld(), Kind, GetActorLocation(), .5f);
+		}
 	}
 	Visual->Animate(Moving, 300.f, DeltaTime);
 }
@@ -370,6 +540,7 @@ AFarmBuddy::AFarmBuddy()
 void AFarmBuddy::Init(EAnimal InKind, const FVector& Feet)
 {
 	Kind = InKind;
+	Mount = 0.f;
 	SetActorScale3D(FVector(Size));
 	SetActorLocation(Feet + FVector(0, 0, GetAnimalSpec(Kind).HalfHeight * Size));
 	Visual->Setup(Kind);
@@ -398,20 +569,31 @@ void AFarmBuddy::PlaceAt(const FVector& Feet, const FRotator& Facing)
 	SetActorLocationAndRotation(Feet + FVector(0, 0, GetAnimalSpec(Kind).HalfHeight * Size), Facing);
 }
 
+void AFarmBuddy::RideAt(const FVector& Seat, const FRotator& Facing, float DeltaTime)
+{
+	if (Mount <= 0) MountFrom = GetFeet();
+	Mount = FMath::Min(1.f, Mount + DeltaTime * 2.8f);
+	PlaceAt(FMath::Lerp(MountFrom, Seat, Mount) + FVector(0, 0, FMath::Sin(Mount * PI) * 110), Facing);
+}
+
 void AFarmBuddy::FollowTo(const FVector& Spot, float DeltaTime)
 {
-	const FVector Goal = Spot + FVector(0, 0, GetAnimalSpec(Kind).HalfHeight * Size);
+	const float Half = GetAnimalSpec(Kind).HalfHeight * Size;
+	const FVector Goal = Spot + FVector(0, 0, Half);
 	const FVector To = Goal - GetActorLocation();
 	Speed = 0.f;
 	// Too high to hop up: wait below until the player comes back down.
-	if (To.Z > 130.f || To.Size2D() < 12.f)
+	if ((To.Z > 130.f + To.Size2D() && !bGoingHome) || To.Size2D() < 12.f)
 	{
 		if (To.Z < 0.f) AddActorWorldOffset(FVector(0, 0, FMath::Max(To.Z, -500.f * DeltaTime)));
 		return;
 	}
 	Speed = FMath::Min(FMath::Max(120.f, To.Size2D() * 3.f), 1400.f);
 	const FVector Step = To.GetSafeNormal2D() * FMath::Min(Speed * DeltaTime, To.Size2D());
-	SetActorLocation(GetActorLocation() + Step + FVector(0, 0, FMath::Clamp(To.Z, -500.f * DeltaTime, 500.f * DeltaTime)));
+	FVector Next = GetActorLocation() + Step + FVector(0, 0, FMath::Clamp(To.Z, -900.f * DeltaTime, 900.f * DeltaTime));
+	const float Land = OnGround(GetWorld(), Next, Kind == EAnimal::Duck).Z + Half;
+	Next.Z = bGoingHome ? Land : FMath::Max<float>(Next.Z, Land); // Never through a hillside
+	SetActorLocation(Next);
 	SetActorRotation(FMath::RInterpTo(GetActorRotation(), FRotator(0, To.Rotation().Yaw, 0), DeltaTime, 8.f));
 }
 
@@ -419,6 +601,7 @@ void AFarmBuddy::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 	Age += DeltaTime;
+	if (Tumble.IsActive()) { Mount = 0.f; Speed = 600.f; Tumble.Tick(this, GetAnimalSpec(Kind).HalfHeight * Size, GetAnimalSpec(Kind).HalfHeight * Size * .55f, DeltaTime); }
 	Visual->Animate(Speed, 600.f, DeltaTime);
 	Note->SetRelativeLocation(FVector(0, 0, GetAnimalSpec(Kind).HalfHeight + 60 + FMath::Sin(Age * 3) * 8));
 }
